@@ -37,3 +37,16 @@ public enum MicrophoneMatch {
         name.split(whereSeparator: \.isWhitespace).joined(separator: " ").lowercased()
     }
 }
+
+/// Welches Gerät bei „Systemstandard“ wirklich aufnimmt. Ist der Standard-Eingang ein Bluetooth-Kopfhörer (AirPods & Co.),
+/// schaltet macOS ihn beim Öffnen des Mikrofons in den Telefonie-Modus: Lautstärke-Anzeige springt, Musik klingt dumpf,
+/// die ersten ein, zwei Sekunden kommt nichts an und die Tonqualität ist schlecht. Dann lieber das eingebaute Mikrofon.
+public enum InputRoute {
+    public enum Transport: Equatable, Sendable { case builtIn, bluetooth, usb, other }
+
+    /// Index des Geräts, das statt des Standard-Eingangs aufnehmen soll, oder nil (Standard-Eingang nehmen).
+    public static func systemDefault(defaultIndex: Int?, transports: [Transport], avoidBluetooth: Bool) -> Int? {
+        guard avoidBluetooth, let d = defaultIndex, transports.indices.contains(d), transports[d] == .bluetooth else { return nil }
+        return transports.firstIndex(of: .builtIn)
+    }
+}

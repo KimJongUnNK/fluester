@@ -25,6 +25,10 @@ final class DictationController {
     private var ticker: Timer?
     private var work: Task<Void, Never>?
     private var hotkeyRetry: Timer?
+    /// Zählt Aufnahmen hoch – eine späte Rückmeldung des Mikrofons gehört dann zu einer alten Aufnahme.
+    private var recordingID = 0
+    /// Nummer der Aufnahme beim Recorder – für die „Mikro bereit“-Meldung.
+    private var liveRecording = -1
 
     /// Maximale Länge eines Diktats
     private let maxSeconds: Double = 600
@@ -42,6 +46,9 @@ final class DictationController {
     func start() {
         recorder.onLevel = { [weak self] level in
             MainActor.assumeIsolated { self?.bar.model.push(level) }
+        }
+        recorder.onLive = { [weak self] recording in
+            MainActor.assumeIsolated { self?.microphoneLive(recording) }
         }
         hotkey.onPress = { [weak self] command in
             MainActor.assumeIsolated { self?.keyDown(command: command) }
@@ -75,6 +82,7 @@ final class DictationController {
         hotkey.customCode = s.customHotkeyCode
         bar.model.keyName = s.hotkeyLabel
         gestures.doubleTapEnabled = s.handsFreeDoubleTap
+        if s.keepMicOpenSeconds == 0 { recorder.closeIfIdle() }
         bar.showWhenIdle = s.showIdleBar
         if hotkey.isRunning { hotkey.start() }
         prewarm()
@@ -214,21 +222,19 @@ final class DictationController {
         isCommand = command
         target = TargetApp.current()
         selection = command ? TextInserter.selectedTextAX() : nil
-        do {
-            try recorder.start(deviceUID: store.s.microphoneUID, deviceName: store.s.microphoneName)
-            // Unter neuer UID wiedergefunden (anderer USB-Port/Hub) oder Name noch nicht gemerkt → für nächstes Mal speichern
-            if let mic = recorder.selected, mic.uid != store.s.microphoneUID || mic.name != store.s.microphoneName {
-                store.s.microphoneUID = mic.uid
-                store.s.microphoneName = mic.name
-            }
-        } catch {
-            gestures.reset()
-            fail(error.localizedDescription)
-            return
+        // Das Mikrofon öffnet im Hintergrund – die Taste bleibt sofort ansprechbar (Loslassen, Doppeltipp),
+        // auch wenn ein Gerät mal eine Sekunde zum Aufwachen braucht.
+        recordingID += 1
+        let id = recordingID
+        recorder.start(deviceUID: store.s.microphoneUID, deviceName: store.s.microphoneName,
+                       avoidBluetooth: store.s.avoidBluetoothMic, keepOpenSeconds: Double(store.s.keepMicOpenSeconds)) { [weak self] error in
+            MainActor.assumeIsolated { self?.microphoneStarted(id: id, error: error) }
         }
-        Sounds.start()
+        liveRecording = recorder.currentRecording
         state = .recording
         bar.model.seconds = 0
+        // Bis echter Ton ankommt „Mikro startet …“; der Start-Ton kommt erst, wenn man wirklich sprechen kann
+        bar.model.micWarming = true
         bar.set(.listening(handsFree: false, command: command))
         ticker?.invalidate()
         ticker = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
@@ -236,9 +242,39 @@ final class DictationController {
         }
     }
 
+    /// Das Mikrofon liefert echten Ton: jetzt sprechen. (Bei AirPods & Co. nach dem Umschalten, sonst sofort.)
+    private func microphoneLive(_ recording: Int) {
+        guard recording == liveRecording, state == .recording else { return }
+        bar.model.micWarming = false
+        Sounds.start()
+    }
+
+    /// Rückmeldung vom Mikrofon: läuft oder Fehler. Gehört sie zu einer schon beendeten Aufnahme, nichts tun.
+    private func microphoneStarted(id: Int, error: Error?) {
+        guard id == recordingID, state == .recording else { return }
+        if let error {
+            ticker?.invalidate()
+            gestures.reset()
+            _ = recorder.stop()
+            fail(error.localizedDescription)
+            return
+        }
+        // Unter neuer UID wiedergefunden (anderer USB-Port/Hub) oder Name noch nicht gemerkt → für nächstes Mal speichern
+        if let mic = recorder.selected, mic.uid != store.s.microphoneUID || mic.name != store.s.microphoneName {
+            store.s.microphoneUID = mic.uid
+            store.s.microphoneName = mic.name
+        }
+    }
+
     private func tick() {
         guard state == .recording else { ticker?.invalidate(); return }
         let action = gestures.tick(at: ProcessInfo.processInfo.systemUptime)
+        if action == .cancel {
+            // Nur kurz getippt, kein zweiter Tipp: kein Diktat – kurz zeigen, wie es geht, statt stumm nichts zu tun
+            cancel(silent: true)
+            bar.set(.error("\(store.s.hotkeyLabel) halten zum Sprechen · 2× tippen = freihändig"), autoHide: 1.8)
+            return
+        }
         if action != .none { handle(action); return }
         bar.model.seconds = Int(recorder.elapsed)
         if recorder.elapsed > maxSeconds {

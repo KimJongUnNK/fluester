@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         store.$s
             .dropFirst()
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
-            .removeDuplicates { $0.hotkey == $1.hotkey && $0.customHotkeyCode == $1.customHotkeyCode && $0.customHotkeyName == $1.customHotkeyName && $0.engine == $1.engine && $0.whisperModelID == $1.whisperModelID
+            .removeDuplicates { $0.hotkey == $1.hotkey && $0.customHotkeyCode == $1.customHotkeyCode && $0.customHotkeyName == $1.customHotkeyName && $0.keepMicOpenSeconds == $1.keepMicOpenSeconds && $0.engine == $1.engine && $0.whisperModelID == $1.whisperModelID
                 && $0.language == $1.language && $0.handsFreeDoubleTap == $1.handsFreeDoubleTap && $0.showIdleBar == $1.showIdleBar }
             .sink { [weak self] _ in
                 MainActor.assumeIsolated { self?.controller.applySettings() }

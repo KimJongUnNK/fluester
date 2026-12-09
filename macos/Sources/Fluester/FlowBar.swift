@@ -17,6 +17,8 @@ final class FlowBarModel: ObservableObject {
     @Published var seconds: Int = 0
     /// Name der Diktat-Taste für die Hinweise („Fn“, „⌥ rechts“, eigene Taste …)
     @Published var keyName = "Fn"
+    /// Mikrofon öffnet noch (AirPods schalten um) – statt Wellenform „Mikro startet …“
+    @Published var micWarming = false
 
     /// ■ auf der Leiste: Aufnahme beenden und Text einfügen.
     var onStop: (() -> Void)?
@@ -97,6 +99,9 @@ struct FlowBarView: View {
         switch model.phase {
         case .idle:
             Text("\(model.keyName) halten zum Diktieren").foregroundStyle(.white.opacity(0.7))
+        case .listening(let handsFree, let command) where model.micWarming:
+            Text(command || handsFree ? "Mikro startet …" : "Mikro startet … gleich sprechen")
+                .foregroundStyle(.white.opacity(0.75))
         case .listening(let handsFree, let command):
             HStack(spacing: 8) {
                 Waveform(levels: model.levels, tint: command ? Color(red: 0.75, green: 0.55, blue: 1) : .white)

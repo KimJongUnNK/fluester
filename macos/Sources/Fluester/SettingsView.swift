@@ -160,8 +160,19 @@ struct GeneralPane: View {
                             .tag(store.s.microphoneUID)
                     }
                 }
+                Picker("Nach dem Diktat offen halten", selection: $store.s.keepMicOpenSeconds) {
+                    Text("Aus").tag(0)
+                    Text("30 Sekunden").tag(30)
+                    Text("2 Minuten").tag(120)
+                    Text("10 Minuten").tag(600)
+                    Text("Immer").tag(-1)
+                }
+                Toggle("Bei Bluetooth-Kopfhörern das eingebaute Mikrofon nehmen", isOn: $store.s.avoidBluetoothMic)
             } header: { Text("Mikrofon") } footer: {
-                Text("Fehlt das gewählte Mikrofon, nimmt Flüster den Systemstandard. An einem anderen USB-Port oder Hub wird es wiedererkannt.")
+                Text("AirPods & Co. brauchen beim Öffnen des Mikrofons 1–2 Sekunden zum Umschalten (Lautstärke-Anzeige, Musik kurz dumpf). "
+                     + "Bleibt das Mikrofon nach dem Diktat offen, startet das nächste sofort – solange leuchtet der orange Punkt. "
+                     + "Die Leiste zeigt „Mikro startet …“, bis es wirklich hört; der Start-Ton heißt: jetzt sprechen. "
+                     + "Fehlt das gewählte Mikrofon, nimmt Flüster den Systemstandard; an einem anderen USB-Port wird es wiedererkannt.")
                     .foregroundStyle(.secondary)
             }
 

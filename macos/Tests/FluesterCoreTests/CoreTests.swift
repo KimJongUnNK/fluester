@@ -444,3 +444,28 @@ final class CustomHotkeyAndProviderTests: XCTestCase {
         XCTAssertEqual(OpenAICompatibleClient.speechModels(["gpt-4o", "whisper-1"]), ["whisper-1"])
     }
 }
+
+final class InputRouteTests: XCTestCase {
+    func testBluetoothDefaultFallsBackToBuiltIn() {
+        let t: [InputRoute.Transport] = [.bluetooth, .usb, .builtIn]
+        XCTAssertEqual(InputRoute.systemDefault(defaultIndex: 0, transports: t, avoidBluetooth: true), 2)
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 0, transports: t, avoidBluetooth: false))   // abgeschaltet
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 1, transports: t, avoidBluetooth: true))    // USB bleibt
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 0, transports: [.bluetooth, .usb], avoidBluetooth: true)) // kein eingebautes
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: nil, transports: t, avoidBluetooth: true))
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 7, transports: t, avoidBluetooth: true))
+    }
+
+    func testMicDefaultsSurviveOldSettings() throws {
+        // AirPods-Mikrofon bleibt standardmäßig in Benutzung, das Mikro bleibt 2 min offen (kein Umschalt-Delay)
+        XCTAssertFalse(Settings().avoidBluetoothMic)
+        XCTAssertEqual(Settings().keepMicOpenSeconds, 120)
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hotkey":"rightControl"}"#.utf8))
+        XCTAssertFalse(old.avoidBluetoothMic)
+        XCTAssertEqual(old.keepMicOpenSeconds, 120)
+        XCTAssertEqual(old.hotkey, .rightControl)
+        let always = try JSONDecoder().decode(Settings.self, from: Data(#"{"keepMicOpenSeconds":-1}"#.utf8))
+        XCTAssertEqual(always.keepMicOpenSeconds, -1)
+    }
+}
+

@@ -2,6 +2,14 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.4.2] – 2026-12-09
+
+- **Mac – AirPods-Mikrofon ohne Wartezeit:** AirPods & Co. brauchen beim Öffnen des Mikrofons 1–2 Sekunden zum Umschalten (Lautstärke-Anzeige oben, Musik kurz dumpf) – so lange kam nichts an. Das Mikrofon bleibt jetzt nach einem Diktat 2 Minuten offen (einstellbar: Aus, 30 s, 2 min, 10 min, immer). Das nächste Diktat startet sofort, mit 0,3 s Vorlauf, damit die erste Silbe nicht fehlt.
+- **Mac – „Mikro startet …“:** Muss das Mikrofon erst aufwachen, zeigt die Leiste das an. Der Start-Ton kommt erst, wenn wirklich Ton ankommt – er heißt: jetzt sprechen.
+- **Mac – Taste reagierte verzögert oder gar nicht:** Das Öffnen des Mikrofons lief auf dem Haupt-Thread und hielt die Tastenerkennung an, solange das Gerät aufwachte. Loslassen und Doppeltipp kamen zu spät an. Das Mikrofon öffnet jetzt im Hintergrund.
+- **Einmal kurz tippen:** Statt stumm nichts zu tun, zeigt die Leiste kurz, wie es geht („halten zum Sprechen · 2× tippen = freihändig“).
+- Wer lieber das eingebaute Mikrofon will, wenn AirPods verbunden sind: Allgemein › Mikrofon.
+
 ## [1.4.1] – 2026-11-28
 
 - **Mac – nach jedem Update erneut Bedienungshilfen erlauben:** Jede Version hatte eine eigene Signatur, macOS hielt sie für eine neue App – die Freigabe galt nicht mehr und das Willkommensfenster kam wieder. Ab jetzt ist die Signatur an die App-Kennung gebunden, die Freigaben bleiben bei Updates erhalten. Einmal (beim Update auf 1.4.1) fragt macOS noch neu, danach nicht mehr.
