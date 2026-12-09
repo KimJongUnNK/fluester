@@ -456,11 +456,16 @@ final class InputRouteTests: XCTestCase {
         XCTAssertNil(InputRoute.systemDefault(defaultIndex: 7, transports: t, avoidBluetooth: true))
     }
 
-    func testAvoidBluetoothDefaultsOnAndSurvivesOldSettings() throws {
-        XCTAssertTrue(Settings().avoidBluetoothMic)
+    func testMicDefaultsSurviveOldSettings() throws {
+        // AirPods-Mikrofon bleibt standardmäßig in Benutzung, das Mikro bleibt 2 min offen (kein Umschalt-Delay)
+        XCTAssertFalse(Settings().avoidBluetoothMic)
+        XCTAssertEqual(Settings().keepMicOpenSeconds, 120)
         let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hotkey":"rightControl"}"#.utf8))
-        XCTAssertTrue(old.avoidBluetoothMic)
+        XCTAssertFalse(old.avoidBluetoothMic)
+        XCTAssertEqual(old.keepMicOpenSeconds, 120)
         XCTAssertEqual(old.hotkey, .rightControl)
+        let always = try JSONDecoder().decode(Settings.self, from: Data(#"{"keepMicOpenSeconds":-1}"#.utf8))
+        XCTAssertEqual(always.keepMicOpenSeconds, -1)
     }
 }
 

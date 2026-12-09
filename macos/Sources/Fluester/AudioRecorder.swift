@@ -8,22 +8,30 @@ import FluesterCore
 /// Abtastrate des Geräts und baut sich neu auf, wenn sich mitten im Diktat das Gerät ändert (abgesteckt, Hub trennt kurz).
 final class AudioRecorder {
     static let sampleRate: Double = 16000
+    /// So viel Audio vor dem Tastendruck kommt mit, wenn das Mikrofon schon offen war (erste Silbe nicht abschneiden).
+    static let preRollSeconds: Double = 0.3
 
     /// Alles, was das Audio-Gerät anfasst, läuft hier – nie auf dem Main-Thread. Ein Bluetooth-Kopfhörer braucht zum
     /// Umschalten bis zu ein paar Sekunden; solange stand früher die Tastenerkennung still (Loslassen kam zu spät an).
     private let queue = DispatchQueue(label: "app.fluester.audio", qos: .userInteractive)
 
-    private var engine: AVAudioEngine?          // nur auf queue
+    private var engine: AVAudioEngine?             // nur auf queue
     private var configObserver: NSObjectProtocol?  // nur auf queue
-    private var wantedUID = ""                  // nur auf queue
-    private var wantedName = ""                 // nur auf queue
-    private var avoidBluetooth = true           // nur auf queue
-    private var restarts = 0                    // nur auf queue
+    private var wantedUID = ""                     // nur auf queue
+    private var wantedName = ""                    // nur auf queue
+    private var avoidBluetooth = false             // nur auf queue
+    private var keepOpen: Double = 0               // nur auf queue: Sekunden offen halten nach dem Diktat, < 0 = immer
+    private var closeToken = 0                     // nur auf queue: spätes Schließen abbrechen
+    private var restarts = 0                       // nur auf queue
 
     private let lock = NSLock()
     private var converter: AVAudioConverter?   // nur unter lock
     private var samples: [Float] = []          // nur unter lock
-    /// Zählt jede Aufnahme hoch; Puffer und Rückmeldungen einer alten Aufnahme werden verworfen. Nur unter lock.
+    private var ring: [Float] = []             // nur unter lock: die letzten Sekunden, auch zwischen den Diktaten
+    private var capturing = false              // nur unter lock
+    private var liveSignaled = false           // nur unter lock
+    private var openKey: String?               // nur unter lock: mit welchen Einstellungen das offene Gerät läuft
+    /// Zählt jede Aufnahme hoch; Rückmeldungen einer alten Aufnahme werden verworfen. Nur unter lock.
     private var generation = 0
 
     private var startDate = Date()
@@ -39,30 +47,48 @@ final class AudioRecorder {
 
     /// Wird auf dem Main-Thread mit dem aktuellen Pegel (0…1) aufgerufen.
     var onLevel: ((Float) -> Void)?
+    /// Main-Thread: das Mikrofon liefert echten Ton – ab jetzt kommt das Gesprochene an. Parameter: Nummer der Aufnahme.
+    var onLive: ((Int) -> Void)?
 
-    /// Aufnahme starten. Kehrt sofort zurück; das Gerät wird im Hintergrund geöffnet. `completion` kommt auf dem
-    /// Main-Thread: nil = läuft, sonst der Fehler. Bis dahin Gesagtes geht nicht verloren, sobald das Gerät läuft.
-    func start(deviceUID: String, deviceName: String = "", avoidBluetooth: Bool = true, completion: @escaping (Error?) -> Void) {
+    /// Nummer der laufenden Aufnahme (für `onLive`).
+    var currentRecording: Int { lock.lock(); defer { lock.unlock() }; return generation }
+
+    /// Aufnahme starten. Kehrt sofort zurück; das Gerät wird im Hintergrund geöffnet – oder ist noch offen, dann geht es
+    /// ohne Verzögerung los, mit einem kurzen Vorlauf. `completion` kommt auf dem Main-Thread: nil = läuft, sonst der Fehler.
+    /// `keepOpenSeconds`: so lange bleibt das Mikrofon nach dem Diktat offen (0 = gleich schließen, < 0 = immer offen).
+    func start(deviceUID: String, deviceName: String = "", avoidBluetooth: Bool = false, keepOpenSeconds: Double = 0,
+               completion: @escaping (Error?) -> Void) {
         if isRecording { _ = stop() }
+        let key = "\(deviceUID)|\(deviceName)|\(avoidBluetooth)"
         lock.lock()
         generation += 1
         let gen = generation
-        samples.removeAll(keepingCapacity: true)
-        converter = nil
+        let warm = openKey == key
+        samples = warm ? Array(ring.suffix(Int(Self.sampleRate * Self.preRollSeconds))) : []
+        capturing = true
+        liveSignaled = false
         lock.unlock()
         isRecording = true
         startDate = Date()
         queue.async { [self] in
+            closeToken += 1          // geplantes Schließen abbrechen
+            keepOpen = keepOpenSeconds
             guard isCurrent(gen) else { return }
+            if warm, engine?.isRunning == true {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            teardown()
             wantedUID = deviceUID
             wantedName = deviceName
             self.avoidBluetooth = avoidBluetooth
             restarts = 0
             var failure: Error?
             do {
-                try startEngine(gen: gen)
-                // Inzwischen gestoppt (z. B. kurzer Tipp) → gleich wieder schließen
-                if !isCurrent(gen) { teardown() }
+                try startEngine()
+                lock.lock(); openKey = key; lock.unlock()
+                // Inzwischen gestoppt (z. B. kurzer Tipp) → je nach Einstellung offen lassen oder schließen
+                if !isCurrent(gen) { scheduleClose() }
             } catch {
                 failure = error
             }
@@ -90,7 +116,7 @@ final class AudioRecorder {
 
     /// Gerät auflösen und Engine starten. Frisch eingesteckte oder gerade aufgewachte USB-Geräte sind manchmal erst nach
     /// einem Moment bereit – dann noch einmal versuchen, zuletzt mit dem Systemstandard.
-    private func startEngine(gen: Int) throws {
+    private func startEngine() throws {
         let device = AudioDevices.resolve(uid: wantedUID, name: wantedName)
         selected = device
         usingFallback = !wantedUID.isEmpty && device == nil
@@ -98,23 +124,23 @@ final class AudioRecorder {
             NSLog("Flüster: gewähltes Mikrofon „%@“ nicht angeschlossen – nehme den Systemstandard", wantedName.isEmpty ? wantedUID : wantedName)
         }
         do {
-            try runEngine(device: device ?? systemDefaultDevice(), gen: gen)
+            try runEngine(device: device ?? systemDefaultDevice())
         } catch {
             guard let device else { throw error }
             NSLog("Flüster: Mikrofon „%@“ startet nicht (%@) – neuer Versuch", device.name, error.localizedDescription)
             Thread.sleep(forTimeInterval: 0.25)
             do {
-                try runEngine(device: AudioDevices.resolve(uid: wantedUID, name: wantedName) ?? device, gen: gen)
+                try runEngine(device: AudioDevices.resolve(uid: wantedUID, name: wantedName) ?? device)
             } catch {
                 NSLog("Flüster: Mikrofon „%@“ startet nicht (%@) – nehme den Systemstandard", device.name, error.localizedDescription)
                 selected = nil
                 usingFallback = true
-                try runEngine(device: systemDefaultDevice(), gen: gen)
+                try runEngine(device: systemDefaultDevice())
             }
         }
     }
 
-    private func runEngine(device: AudioDevices.Device?, gen: Int) throws {
+    private func runEngine(device: AudioDevices.Device?) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if let device {
@@ -131,8 +157,8 @@ final class AudioRecorder {
         let tapFormat: AVAudioFormat? = out.sampleRate == hw.sampleRate && out.channelCount > 0 ? out
             : AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hw.sampleRate, channels: hw.channelCount, interleaved: false)
         guard let tapFormat else { throw FluesterError("Audioformat des Mikrofons wird nicht unterstützt") }
-        input.installTap(onBus: 0, bufferSize: 4096, format: tapFormat) { [weak self] buffer, _ in
-            self?.process(buffer, gen: gen)
+        input.installTap(onBus: 0, bufferSize: 2048, format: tapFormat) { [weak self] buffer, _ in
+            self?.process(buffer)
         }
         engine.prepare()
         do {
@@ -144,25 +170,48 @@ final class AudioRecorder {
         self.engine = engine
         configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
             guard let self else { return }
-            self.queue.async { self.configurationChanged(gen: gen) }
+            self.queue.async { self.configurationChanged() }
         }
     }
 
     /// Gerät mitten im Diktat abgesteckt, Hub hat kurz getrennt, Abtastrate geändert: AVAudioEngine hält dann still an.
-    /// Neu aufbauen und weiter aufnehmen – das bisher Gesagte bleibt erhalten.
-    private func configurationChanged(gen: Int) {
-        guard isCurrent(gen), restarts < 5 else { return }
+    /// Während einer Aufnahme neu aufbauen und weiter aufnehmen – das bisher Gesagte bleibt erhalten. Ohne Aufnahme nur
+    /// schließen; das nächste Diktat öffnet neu.
+    private func configurationChanged() {
+        lock.lock(); let active = capturing; lock.unlock()
+        guard active, restarts < 5 else { teardown(); return }
         restarts += 1
         teardown()
         do {
-            try startEngine(gen: gen)
+            try startEngine()
             NSLog("Flüster: Audio-Gerät geändert – Aufnahme läuft weiter mit %@", selected?.name ?? "dem Systemstandard")
         } catch {
             NSLog("Flüster: Aufnahme nach Gerätewechsel nicht fortsetzbar: %@", error.localizedDescription)
         }
     }
 
+    /// Nach dem Diktat: je nach Einstellung gleich schließen, später schließen oder offen lassen.
+    private func scheduleClose() {
+        closeToken += 1
+        let token = closeToken
+        if keepOpen == 0 { teardown(); return }
+        guard keepOpen > 0 else { return }
+        queue.asyncAfter(deadline: .now() + keepOpen) { [self] in
+            lock.lock(); let active = capturing; lock.unlock()
+            if token == closeToken, !active { teardown() }
+        }
+    }
+
+    /// Offenes Mikrofon schließen, wenn gerade nicht aufgenommen wird (z. B. Einstellung geändert, Mac schläft ein).
+    func closeIfIdle() {
+        queue.async { [self] in
+            lock.lock(); let active = capturing; lock.unlock()
+            if !active { closeToken += 1; teardown() }
+        }
+    }
+
     private func teardown() {
+        lock.lock(); openKey = nil; ring.removeAll(keepingCapacity: true); lock.unlock()
         if let o = configObserver {
             NotificationCenter.default.removeObserver(o)
             configObserver = nil
@@ -173,7 +222,7 @@ final class AudioRecorder {
         self.engine = nil
     }
 
-    private func process(_ buffer: AVAudioPCMBuffer, gen: Int) {
+    private func process(_ buffer: AVAudioPCMBuffer) {
         let frames = Int(buffer.frameLength)
         guard frames > 0, let data = buffer.floatChannelData else { return }
         let count = Int(buffer.format.channelCount)
@@ -184,52 +233,66 @@ final class AudioRecorder {
         }
         let mono = AudioUtil.downmix(channels)
         let lvl = mono.withUnsafeBufferPointer { AudioUtil.level($0) }
-        DispatchQueue.main.async { [weak self] in self?.onLevel?(lvl) }
+        // Bluetooth liefert beim Umschalten erst reine Nullen – „bereit“ erst, wenn echter Ton ankommt
+        let hasSignal = mono.contains { abs($0) > 1e-6 }
 
         let rate = buffer.format.sampleRate
         lock.lock()
         defer { lock.unlock() }
-        guard gen == generation else { return }   // Puffer einer schon beendeten Aufnahme
+        let converted: [Float]
         if rate == Self.sampleRate {
-            samples.append(contentsOf: mono)
-            return
-        }
-        guard let src = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
-              let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false) else { return }
-        // Neuer Wandler, wenn sich die Rate ändert (anderes Gerät nach einem Wechsel mitten im Diktat)
-        if converter?.inputFormat.sampleRate != rate { converter = AVAudioConverter(from: src, to: target) }
-        guard let converter = converter,
-              let inBuf = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(frames)),
-              let dst = inBuf.floatChannelData,
-              let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(frames) * Self.sampleRate / rate + 64)) else { return }
-        inBuf.frameLength = AVAudioFrameCount(frames)
-        mono.withUnsafeBufferPointer { dst[0].update(from: $0.baseAddress!, count: frames) }
-        let fed = Flag()
-        var error: NSError?
-        let status = converter.convert(to: out, error: &error) { _, inputStatus in
-            if fed.value {
-                inputStatus.pointee = .noDataNow
-                return nil
+            converted = mono
+        } else {
+            guard let src = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: rate, channels: 1, interleaved: false),
+                  let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: Self.sampleRate, channels: 1, interleaved: false) else { return }
+            // Neuer Wandler, wenn sich die Rate ändert (anderes Gerät nach einem Wechsel mitten im Diktat)
+            if converter?.inputFormat.sampleRate != rate { converter = AVAudioConverter(from: src, to: target) }
+            guard let converter = converter,
+                  let inBuf = AVAudioPCMBuffer(pcmFormat: src, frameCapacity: AVAudioFrameCount(frames)),
+                  let dst = inBuf.floatChannelData,
+                  let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(Double(frames) * Self.sampleRate / rate + 64)) else { return }
+            inBuf.frameLength = AVAudioFrameCount(frames)
+            mono.withUnsafeBufferPointer { dst[0].update(from: $0.baseAddress!, count: frames) }
+            let fed = Flag()
+            var error: NSError?
+            let status = converter.convert(to: out, error: &error) { _, inputStatus in
+                if fed.value {
+                    inputStatus.pointee = .noDataNow
+                    return nil
+                }
+                fed.value = true
+                inputStatus.pointee = .haveData
+                return inBuf
             }
-            fed.value = true
-            inputStatus.pointee = .haveData
-            return inBuf
+            guard status != .error, let result = out.floatChannelData, out.frameLength > 0 else { return }
+            converted = Array(UnsafeBufferPointer(start: result[0], count: Int(out.frameLength)))
         }
-        guard status != .error, let result = out.floatChannelData, out.frameLength > 0 else { return }
-        samples.append(contentsOf: UnsafeBufferPointer(start: result[0], count: Int(out.frameLength)))
+        // Vorlauf für das nächste Diktat (nur solange das Mikrofon offen bleibt)
+        ring.append(contentsOf: converted)
+        let maxRing = Int(Self.sampleRate)
+        if ring.count > maxRing * 2 { ring.removeFirst(ring.count - maxRing) }
+        guard capturing else { return }
+        samples.append(contentsOf: converted)
+        let gen = generation
+        DispatchQueue.main.async { [weak self] in self?.onLevel?(lvl) }
+        if hasSignal && !liveSignaled {
+            liveSignaled = true
+            DispatchQueue.main.async { [weak self] in self?.onLive?(gen) }
+        }
     }
 
-    /// Stoppt und liefert die Aufnahme. Kehrt sofort zurück; das Gerät wird im Hintergrund geschlossen.
+    /// Stoppt und liefert die Aufnahme. Kehrt sofort zurück; das Gerät wird im Hintergrund geschlossen
+    /// oder – je nach Einstellung – für das nächste Diktat offen gehalten.
     func stop() -> (samples: [Float], seconds: Double) {
         guard isRecording else { return ([], 0) }
         isRecording = false
         lock.lock()
         generation += 1
+        capturing = false
         let s = samples
         samples = []
-        converter = nil
         lock.unlock()
-        queue.async { [self] in teardown() }
+        queue.async { [self] in scheduleClose() }
         return (s, Date().timeIntervalSince(startDate))
     }
 
