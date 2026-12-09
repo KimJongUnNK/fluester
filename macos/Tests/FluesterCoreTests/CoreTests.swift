@@ -444,3 +444,23 @@ final class CustomHotkeyAndProviderTests: XCTestCase {
         XCTAssertEqual(OpenAICompatibleClient.speechModels(["gpt-4o", "whisper-1"]), ["whisper-1"])
     }
 }
+
+final class InputRouteTests: XCTestCase {
+    func testBluetoothDefaultFallsBackToBuiltIn() {
+        let t: [InputRoute.Transport] = [.bluetooth, .usb, .builtIn]
+        XCTAssertEqual(InputRoute.systemDefault(defaultIndex: 0, transports: t, avoidBluetooth: true), 2)
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 0, transports: t, avoidBluetooth: false))   // abgeschaltet
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 1, transports: t, avoidBluetooth: true))    // USB bleibt
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 0, transports: [.bluetooth, .usb], avoidBluetooth: true)) // kein eingebautes
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: nil, transports: t, avoidBluetooth: true))
+        XCTAssertNil(InputRoute.systemDefault(defaultIndex: 7, transports: t, avoidBluetooth: true))
+    }
+
+    func testAvoidBluetoothDefaultsOnAndSurvivesOldSettings() throws {
+        XCTAssertTrue(Settings().avoidBluetoothMic)
+        let old = try JSONDecoder().decode(Settings.self, from: Data(#"{"hotkey":"rightControl"}"#.utf8))
+        XCTAssertTrue(old.avoidBluetoothMic)
+        XCTAssertEqual(old.hotkey, .rightControl)
+    }
+}
+

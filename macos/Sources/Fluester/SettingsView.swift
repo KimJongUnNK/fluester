@@ -160,8 +160,11 @@ struct GeneralPane: View {
                             .tag(store.s.microphoneUID)
                     }
                 }
+                Toggle("Bluetooth-Kopfhörer nicht als Mikrofon nutzen (empfohlen)", isOn: $store.s.avoidBluetoothMic)
             } header: { Text("Mikrofon") } footer: {
-                Text("Fehlt das gewählte Mikrofon, nimmt Flüster den Systemstandard. An einem anderen USB-Port oder Hub wird es wiedererkannt.")
+                Text("Fehlt das gewählte Mikrofon, nimmt Flüster den Systemstandard. An einem anderen USB-Port oder Hub wird es wiedererkannt. "
+                     + "AirPods & Co. schalten beim Aufnehmen in den Telefon-Modus: Lautstärke springt, Musik wird dumpf, die ersten Sekunden fehlen. "
+                     + "Darum nimmt Flüster bei „Systemstandard“ dann das eingebaute Mikrofon. Ein ausdrücklich gewähltes Mikrofon gilt immer.")
                     .foregroundStyle(.secondary)
             }
 

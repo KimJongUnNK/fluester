@@ -9,40 +9,88 @@ import FluesterCore
 final class AudioRecorder {
     static let sampleRate: Double = 16000
 
-    private var engine: AVAudioEngine?
-    private var configObserver: NSObjectProtocol?
+    /// Alles, was das Audio-Gerät anfasst, läuft hier – nie auf dem Main-Thread. Ein Bluetooth-Kopfhörer braucht zum
+    /// Umschalten bis zu ein paar Sekunden; solange stand früher die Tastenerkennung still (Loslassen kam zu spät an).
+    private let queue = DispatchQueue(label: "app.fluester.audio", qos: .userInteractive)
+
+    private var engine: AVAudioEngine?          // nur auf queue
+    private var configObserver: NSObjectProtocol?  // nur auf queue
+    private var wantedUID = ""                  // nur auf queue
+    private var wantedName = ""                 // nur auf queue
+    private var avoidBluetooth = true           // nur auf queue
+    private var restarts = 0                    // nur auf queue
+
     private let lock = NSLock()
     private var converter: AVAudioConverter?   // nur unter lock
     private var samples: [Float] = []          // nur unter lock
+    /// Zählt jede Aufnahme hoch; Puffer und Rückmeldungen einer alten Aufnahme werden verworfen. Nur unter lock.
+    private var generation = 0
+
     private var startDate = Date()
-    private var wantedUID = ""
-    private var wantedName = ""
-    private var restarts = 0
     private(set) var isRecording = false
 
     /// Das gewählte Mikrofon, so wie es gerade heißt – auch wenn es unter neuer UID wiedergefunden wurde.
-    /// nil = Systemstandard (so eingestellt oder weil das gewählte fehlt).
+    /// nil = Systemstandard (so eingestellt oder weil das gewählte fehlt). Gültig in der Rückmeldung von `start`.
     private(set) var selected: AudioDevices.Device?
     /// Das gewählte Mikrofon fehlt oder streikt, es läuft der Systemstandard.
     private(set) var usingFallback = false
+    /// Statt des Bluetooth-Kopfhörers (Standard-Eingang) nimmt das eingebaute Mikrofon auf.
+    private(set) var avoidedBluetooth: String?
 
     /// Wird auf dem Main-Thread mit dem aktuellen Pegel (0…1) aufgerufen.
     var onLevel: ((Float) -> Void)?
 
-    func start(deviceUID: String, deviceName: String = "") throws {
+    /// Aufnahme starten. Kehrt sofort zurück; das Gerät wird im Hintergrund geöffnet. `completion` kommt auf dem
+    /// Main-Thread: nil = läuft, sonst der Fehler. Bis dahin Gesagtes geht nicht verloren, sobald das Gerät läuft.
+    func start(deviceUID: String, deviceName: String = "", avoidBluetooth: Bool = true, completion: @escaping (Error?) -> Void) {
         if isRecording { _ = stop() }
-        lock.lock(); samples.removeAll(keepingCapacity: true); converter = nil; lock.unlock()
-        wantedUID = deviceUID
-        wantedName = deviceName
-        restarts = 0
-        try startEngine()
+        lock.lock()
+        generation += 1
+        let gen = generation
+        samples.removeAll(keepingCapacity: true)
+        converter = nil
+        lock.unlock()
         isRecording = true
         startDate = Date()
+        queue.async { [self] in
+            guard isCurrent(gen) else { return }
+            wantedUID = deviceUID
+            wantedName = deviceName
+            self.avoidBluetooth = avoidBluetooth
+            restarts = 0
+            var failure: Error?
+            do {
+                try startEngine(gen: gen)
+                // Inzwischen gestoppt (z. B. kurzer Tipp) → gleich wieder schließen
+                if !isCurrent(gen) { teardown() }
+            } catch {
+                failure = error
+            }
+            DispatchQueue.main.async { completion(failure) }
+        }
+    }
+
+    private func isCurrent(_ gen: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return gen == generation
+    }
+
+    /// Bei „Systemstandard“: eingebautes Mikrofon statt Bluetooth-Kopfhörer (siehe `InputRoute`), sonst nil.
+    private func systemDefaultDevice() -> AudioDevices.Device? {
+        avoidedBluetooth = nil
+        let all = AudioDevices.inputs()
+        let def = AudioDevices.defaultInputID
+        let i = InputRoute.systemDefault(defaultIndex: all.firstIndex { $0.id == def },
+                                         transports: all.map { AudioDevices.transport($0.id) }, avoidBluetooth: avoidBluetooth)
+        guard let i else { return nil }
+        avoidedBluetooth = all.first { $0.id == def }?.name
+        NSLog("Flüster: Standard-Eingang ist Bluetooth (%@) – nehme „%@“", avoidedBluetooth ?? "?", all[i].name)
+        return all[i]
     }
 
     /// Gerät auflösen und Engine starten. Frisch eingesteckte oder gerade aufgewachte USB-Geräte sind manchmal erst nach
     /// einem Moment bereit – dann noch einmal versuchen, zuletzt mit dem Systemstandard.
-    private func startEngine() throws {
+    private func startEngine(gen: Int) throws {
         let device = AudioDevices.resolve(uid: wantedUID, name: wantedName)
         selected = device
         usingFallback = !wantedUID.isEmpty && device == nil
@@ -50,23 +98,23 @@ final class AudioRecorder {
             NSLog("Flüster: gewähltes Mikrofon „%@“ nicht angeschlossen – nehme den Systemstandard", wantedName.isEmpty ? wantedUID : wantedName)
         }
         do {
-            try runEngine(device: device)
+            try runEngine(device: device ?? systemDefaultDevice(), gen: gen)
         } catch {
             guard let device else { throw error }
             NSLog("Flüster: Mikrofon „%@“ startet nicht (%@) – neuer Versuch", device.name, error.localizedDescription)
             Thread.sleep(forTimeInterval: 0.25)
             do {
-                try runEngine(device: AudioDevices.resolve(uid: wantedUID, name: wantedName) ?? device)
+                try runEngine(device: AudioDevices.resolve(uid: wantedUID, name: wantedName) ?? device, gen: gen)
             } catch {
                 NSLog("Flüster: Mikrofon „%@“ startet nicht (%@) – nehme den Systemstandard", device.name, error.localizedDescription)
                 selected = nil
                 usingFallback = true
-                try runEngine(device: nil)
+                try runEngine(device: systemDefaultDevice(), gen: gen)
             }
         }
     }
 
-    private func runEngine(device: AudioDevices.Device?) throws {
+    private func runEngine(device: AudioDevices.Device?, gen: Int) throws {
         let engine = AVAudioEngine()
         let input = engine.inputNode
         if let device {
@@ -84,7 +132,7 @@ final class AudioRecorder {
             : AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: hw.sampleRate, channels: hw.channelCount, interleaved: false)
         guard let tapFormat else { throw FluesterError("Audioformat des Mikrofons wird nicht unterstützt") }
         input.installTap(onBus: 0, bufferSize: 4096, format: tapFormat) { [weak self] buffer, _ in
-            self?.process(buffer)
+            self?.process(buffer, gen: gen)
         }
         engine.prepare()
         do {
@@ -94,19 +142,20 @@ final class AudioRecorder {
             throw FluesterError("Mikrofon lässt sich nicht starten: \(error.localizedDescription)")
         }
         self.engine = engine
-        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            self?.configurationChanged()
+        configObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
+            guard let self else { return }
+            self.queue.async { self.configurationChanged(gen: gen) }
         }
     }
 
     /// Gerät mitten im Diktat abgesteckt, Hub hat kurz getrennt, Abtastrate geändert: AVAudioEngine hält dann still an.
     /// Neu aufbauen und weiter aufnehmen – das bisher Gesagte bleibt erhalten.
-    private func configurationChanged() {
-        guard isRecording, restarts < 5 else { return }
+    private func configurationChanged(gen: Int) {
+        guard isCurrent(gen), restarts < 5 else { return }
         restarts += 1
         teardown()
         do {
-            try startEngine()
+            try startEngine(gen: gen)
             NSLog("Flüster: Audio-Gerät geändert – Aufnahme läuft weiter mit %@", selected?.name ?? "dem Systemstandard")
         } catch {
             NSLog("Flüster: Aufnahme nach Gerätewechsel nicht fortsetzbar: %@", error.localizedDescription)
@@ -124,7 +173,7 @@ final class AudioRecorder {
         self.engine = nil
     }
 
-    private func process(_ buffer: AVAudioPCMBuffer) {
+    private func process(_ buffer: AVAudioPCMBuffer, gen: Int) {
         let frames = Int(buffer.frameLength)
         guard frames > 0, let data = buffer.floatChannelData else { return }
         let count = Int(buffer.format.channelCount)
@@ -140,6 +189,7 @@ final class AudioRecorder {
         let rate = buffer.format.sampleRate
         lock.lock()
         defer { lock.unlock() }
+        guard gen == generation else { return }   // Puffer einer schon beendeten Aufnahme
         if rate == Self.sampleRate {
             samples.append(contentsOf: mono)
             return
@@ -169,16 +219,17 @@ final class AudioRecorder {
         samples.append(contentsOf: UnsafeBufferPointer(start: result[0], count: Int(out.frameLength)))
     }
 
-    /// Stoppt und liefert die Aufnahme.
+    /// Stoppt und liefert die Aufnahme. Kehrt sofort zurück; das Gerät wird im Hintergrund geschlossen.
     func stop() -> (samples: [Float], seconds: Double) {
         guard isRecording else { return ([], 0) }
-        teardown()
         isRecording = false
         lock.lock()
+        generation += 1
         let s = samples
         samples = []
         converter = nil
         lock.unlock()
+        queue.async { [self] in teardown() }
         return (s, Date().timeIntervalSince(startDate))
     }
 
@@ -226,6 +277,25 @@ enum AudioDevices {
         guard let i = MicrophoneMatch.find(all.map { MicrophoneMatch.Candidate(uid: $0.uid, name: $0.name) }, uid: uid, name: name) else { return nil }
         if all[i].uid != uid { NSLog("Flüster: Mikrofon „%@“ unter neuer UID wiedergefunden (anderer USB-Port oder Hub)", all[i].name) }
         return all[i]
+    }
+
+    /// ID des Standard-Eingangs (0 = keiner).
+    static var defaultInputID: AudioDeviceID {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultInputDevice, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var id = AudioDeviceID(0)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        return AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &id) == noErr ? id : 0
+    }
+
+    /// Wie das Gerät angeschlossen ist (eingebaut, Bluetooth, USB …).
+    static func transport(_ id: AudioDeviceID) -> InputRoute.Transport {
+        switch uint32Property(id, kAudioDevicePropertyTransportType) ?? 0 {
+        case kAudioDeviceTransportTypeBuiltIn: return .builtIn
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return .bluetooth
+        case kAudioDeviceTransportTypeUSB: return .usb
+        default: return .other
+        }
     }
 
     /// Aktueller Standard-Eingang des Systems.

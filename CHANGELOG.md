@@ -2,6 +2,12 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.4.2] – 2026-12-09
+
+- **Mac – Lautstärke-Anzeige springt, Aufnahme startet erst nach Sekunden, Mikro „hört“ nichts:** War ein Bluetooth-Kopfhörer (AirPods & Co.) der Standard-Eingang, schaltete macOS ihn beim Aufnahmestart in den Telefon-Modus – Lautstärke-Anzeige oben, Musik dumpf, die ersten ein, zwei Sekunden stumm. Bei „Systemstandard“ nimmt Flüster jetzt das eingebaute Mikrofon (abschaltbar unter Allgemein › Mikrofon). Ein ausdrücklich gewähltes Mikrofon gilt weiter.
+- **Mac – Taste reagierte verzögert oder gar nicht:** Das Öffnen des Mikrofons lief auf dem Haupt-Thread und hielt die Tastenerkennung an, solange das Gerät aufwachte. Loslassen und Doppeltipp kamen zu spät an. Das Mikrofon öffnet jetzt im Hintergrund, die Taste bleibt sofort ansprechbar.
+- **Einmal kurz tippen:** Statt stumm nichts zu tun, zeigt die Leiste kurz, wie es geht („halten zum Sprechen · 2× tippen = freihändig“).
+
 ## [1.4.1] – 2026-11-28
 
 - **Mac – nach jedem Update erneut Bedienungshilfen erlauben:** Jede Version hatte eine eigene Signatur, macOS hielt sie für eine neue App – die Freigabe galt nicht mehr und das Willkommensfenster kam wieder. Ab jetzt ist die Signatur an die App-Kennung gebunden, die Freigaben bleiben bei Updates erhalten. Einmal (beim Update auf 1.4.1) fragt macOS noch neu, danach nicht mehr.

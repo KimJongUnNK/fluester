@@ -181,6 +181,8 @@ public struct Settings: Codable, Equatable, Sendable {
     public var microphoneUID: String = ""
     /// Name des gewählten Mikrofons – zum Wiederfinden, wenn es an einem anderen USB-Port oder Hub eine neue UID bekommt.
     public var microphoneName: String = ""
+    /// Bei „Systemstandard“ kein Bluetooth-Kopfhörer-Mikrofon nehmen, sondern das eingebaute (schneller, besser, kein Umschalten).
+    public var avoidBluetoothMic: Bool = true
     public var launchAtLogin: Bool = false
     public var onboardingDone: Bool = false
     public var keepHistory: Bool = true
@@ -229,6 +231,7 @@ public struct Settings: Codable, Equatable, Sendable {
         smartSpacing = v(.smartSpacing, d.smartSpacing)
         microphoneUID = v(.microphoneUID, d.microphoneUID)
         microphoneName = v(.microphoneName, d.microphoneName)
+        avoidBluetoothMic = v(.avoidBluetoothMic, d.avoidBluetoothMic)
         launchAtLogin = v(.launchAtLogin, d.launchAtLogin)
         onboardingDone = v(.onboardingDone, d.onboardingDone)
         keepHistory = v(.keepHistory, d.keepHistory)
