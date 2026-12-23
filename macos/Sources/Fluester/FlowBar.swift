@@ -37,46 +37,79 @@ final class FlowBarModel: ObservableObject {
     func resetLevels() { levels = Array(repeating: 0, count: 30) }
 }
 
+/// Farben der Leiste – Violett aus dem App-Symbol, Rot für „nimmt auf“.
+enum BarStyle {
+    static let accent = Color(red: 0.49, green: 0.36, blue: 1.0)
+    static let accentLight = Color(red: 0.72, green: 0.60, blue: 1.0)
+    static let record = Color(red: 1.0, green: 0.30, blue: 0.27)
+    static let good = Color(red: 0.20, green: 0.84, blue: 0.42)
+    static let warn = Color(red: 1.0, green: 0.66, blue: 0.10)
+    static let text = Color.white.opacity(0.92)
+    static let dim = Color.white.opacity(0.55)
+}
+
 struct FlowBarView: View {
     @ObservedObject var model: FlowBarModel
 
     var body: some View {
         HStack(spacing: 10) {
-            icon
+            icon.frame(width: 16, height: 16)
             content
             buttons
         }
-        .padding(.horizontal, 14)
-        .frame(height: 38)
+        .font(.system(size: 13, weight: .medium, design: .rounded))
+        .padding(.leading, 14)
+        .padding(.trailing, hasButtons ? 6 : 14)
+        .frame(height: 40)
         .background(
-            Capsule(style: .continuous)
-                .fill(Color.black.opacity(0.82))
-                .overlay(Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
-                .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
+            ZStack {
+                Capsule(style: .continuous).fill(.ultraThinMaterial)
+                Capsule(style: .continuous).fill(Color.black.opacity(0.72))
+                Capsule(style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.05)],
+                                                 startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
         )
+        .environment(\.colorScheme, .dark)
         .fixedSize()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: model.phase)
+        .animation(.spring(response: 0.3, dampingFraction: 0.86), value: model.phase)
+        .animation(.easeOut(duration: 0.2), value: model.micWarming)
+    }
+
+    private var hasButtons: Bool {
+        switch model.phase {
+        case .listening, .processing: return true
+        default: return false
+        }
+    }
+
+    private var isCommand: Bool {
+        switch model.phase {
+        case .listening(_, let c), .processing(let c): return c
+        default: return false
+        }
     }
 
     @ViewBuilder private var icon: some View {
         switch model.phase {
         case .idle:
-            Image(systemName: "waveform").foregroundStyle(.white.opacity(0.6))
+            Image(systemName: "waveform").font(.system(size: 12, weight: .semibold)).foregroundStyle(BarStyle.dim)
         case .listening(let handsFree, let command):
             if command {
-                Image(systemName: "sparkles").foregroundStyle(Color(red: 0.75, green: 0.55, blue: 1))
+                Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold)).foregroundStyle(BarStyle.accentLight)
             } else if handsFree {
-                Image(systemName: "lock.fill").foregroundStyle(.white)
+                Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(BarStyle.text)
             } else {
-                Circle().fill(Color(red: 1, green: 0.27, blue: 0.23)).frame(width: 8, height: 8)
+                RecordDot(active: !model.micWarming)
             }
         case .processing(let command):
-            ProgressView().controlSize(.small).tint(command ? Color(red: 0.75, green: 0.55, blue: 1) : .white)
+            ProcessingDots(tint: command ? BarStyle.accentLight : BarStyle.text)
         case .done:
-            Image(systemName: "checkmark").foregroundStyle(Color(red: 0.19, green: 0.82, blue: 0.35))
+            Image(systemName: "checkmark.circle.fill").font(.system(size: 14)).foregroundStyle(BarStyle.good)
         case .error:
-            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color(red: 1, green: 0.62, blue: 0.04))
+            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 14)).foregroundStyle(BarStyle.warn)
         }
     }
 
@@ -84,12 +117,12 @@ struct FlowBarView: View {
     @ViewBuilder private var buttons: some View {
         switch model.phase {
         case .listening:
-            HStack(spacing: 6) {
-                BarButton(symbol: "stop.fill", help: "Stopp – Text einfügen") { model.onStop?() }
-                BarButton(symbol: "xmark", help: "Abbrechen") { model.onCancel?() }
+            HStack(spacing: 4) {
+                BarButton(symbol: "stop.fill", help: "Stopp – Text einfügen", prominent: true) { model.onStop?() }
+                BarButton(symbol: "xmark", help: "Abbrechen (Esc)") { model.onCancel?() }
             }
         case .processing:
-            BarButton(symbol: "xmark", help: "Abbrechen") { model.onCancel?() }
+            BarButton(symbol: "xmark", help: "Abbrechen (Esc)") { model.onCancel?() }
         default:
             EmptyView()
         }
@@ -98,31 +131,69 @@ struct FlowBarView: View {
     @ViewBuilder private var content: some View {
         switch model.phase {
         case .idle:
-            Text("\(model.keyName) halten zum Diktieren").foregroundStyle(.white.opacity(0.7))
-        case .listening(let handsFree, let command) where model.micWarming:
-            Text(command || handsFree ? "Mikro startet …" : "Mikro startet … gleich sprechen")
-                .foregroundStyle(.white.opacity(0.75))
+            Text("\(model.keyName) halten zum Diktieren").foregroundStyle(BarStyle.dim)
+        case .listening where model.micWarming:
+            Text("Mikro startet …").foregroundStyle(BarStyle.dim)
         case .listening(let handsFree, let command):
-            HStack(spacing: 8) {
-                Waveform(levels: model.levels, tint: command ? Color(red: 0.75, green: 0.55, blue: 1) : .white)
-                if handsFree || command || model.seconds >= 10 {
-                    Text(label(handsFree: handsFree, command: command)).foregroundStyle(.white.opacity(0.75)).monospacedDigit()
-                }
+            HStack(spacing: 10) {
+                Waveform(levels: model.levels, tint: command ? BarStyle.accentLight : .white)
+                Text(label(handsFree: handsFree, command: command))
+                    .foregroundStyle(BarStyle.dim)
+                    .monospacedDigit()
+                    .help(handsFree ? "\(model.keyName) tippen beendet" : "")
             }
         case .processing(let command):
-            Text(command ? "Befehl wird ausgeführt …" : "Schreibt …").foregroundStyle(.white.opacity(0.85))
+            Text(command ? "Führt aus …" : "Schreibt …").foregroundStyle(BarStyle.text)
         case .done(let msg):
-            Text(msg).foregroundStyle(.white.opacity(0.9))
+            Text(msg).foregroundStyle(BarStyle.text)
         case .error(let msg):
-            Text(msg).foregroundStyle(.white).lineLimit(2).frame(maxWidth: 420, alignment: .leading)
+            Text(msg).foregroundStyle(BarStyle.text).lineLimit(2).frame(maxWidth: 420, alignment: .leading)
         }
     }
 
     private func label(handsFree: Bool, command: Bool) -> String {
         let t = String(format: "%d:%02d", model.seconds / 60, model.seconds % 60)
         if command { return "Befehl · \(t)" }
-        if handsFree { return "Freihändig · \(t) · \(model.keyName) beendet" }
+        if handsFree { return "Freihändig · \(t)" }
         return t
+    }
+}
+
+/// Roter Aufnahme-Punkt, der sanft pulsiert, sobald das Mikrofon wirklich hört.
+struct RecordDot: View {
+    let active: Bool
+    @State private var pulse = false
+
+    var body: some View {
+        ZStack {
+            Circle().fill(BarStyle.record.opacity(active ? 0.35 : 0)).frame(width: 14, height: 14)
+                .scaleEffect(pulse ? 1.0 : 0.55)
+                .opacity(pulse ? 0 : 1)
+            Circle().fill(active ? BarStyle.record : BarStyle.dim).frame(width: 8, height: 8)
+        }
+        .onAppear {
+            withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) { pulse = true }
+        }
+    }
+}
+
+/// Drei hüpfende Punkte beim Schreiben.
+struct ProcessingDots: View {
+    var tint: Color = .white
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let t = context.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 2.5) {
+                ForEach(0..<3) { i in
+                    let phase = sin(t * 7 - Double(i) * 0.9)
+                    Circle()
+                        .fill(tint.opacity(0.55 + 0.45 * max(0, phase)))
+                        .frame(width: 4, height: 4)
+                        .offset(y: -2.5 * max(0, phase))
+                }
+            }
+        }
     }
 }
 
@@ -130,17 +201,21 @@ struct FlowBarView: View {
 struct BarButton: View {
     let symbol: String
     let help: String
+    var prominent = false
     let action: () -> Void
     @State private var hover = false
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 10, weight: .bold))
+                .font(.system(size: prominent ? 9 : 10, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 24, height: 24)
-                .background(Circle().fill(Color.white.opacity(hover ? 0.32 : 0.16)))
+                .frame(width: 28, height: 28)
+                .background(Circle().fill(prominent ? AnyShapeStyle(BarStyle.record.opacity(hover ? 1 : 0.85))
+                                                    : AnyShapeStyle(Color.white.opacity(hover ? 0.24 : 0.12))))
                 .contentShape(Circle())
+                .scaleEffect(hover ? 1.06 : 1)
+                .animation(.easeOut(duration: 0.12), value: hover)
         }
         .buttonStyle(.plain)
         .help(help)
@@ -148,21 +223,22 @@ struct BarButton: View {
     }
 }
 
-/// Live-Wellenform aus den letzten Pegeln.
+/// Live-Wellenform aus den letzten Pegeln: symmetrische, abgerundete Balken, die zur Mitte hin wachsen.
 struct Waveform: View {
     let levels: [Float]
     var tint: Color = .white
 
     var body: some View {
-        HStack(alignment: .center, spacing: 2.5) {
-            ForEach(Array(levels.enumerated()), id: \.offset) { _, l in
+        HStack(alignment: .center, spacing: 2) {
+            ForEach(Array(levels.suffix(24).enumerated()), id: \.offset) { _, l in
+                let v = CGFloat(min(1, max(0, l)))
                 Capsule()
-                    .fill(tint.opacity(0.55 + Double(l) * 0.45))
-                    .frame(width: 2.5, height: 3 + CGFloat(l) * 18)
+                    .fill(tint.opacity(0.45 + Double(v) * 0.55))
+                    .frame(width: 2.5, height: 3 + pow(v, 0.8) * 19)
             }
         }
         .frame(height: 22)
-        .animation(.easeOut(duration: 0.08), value: levels)
+        .animation(.easeOut(duration: 0.09), value: levels)
     }
 }
 

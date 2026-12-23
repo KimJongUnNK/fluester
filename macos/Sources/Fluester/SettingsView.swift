@@ -46,6 +46,19 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// Gruppe in der Seitenleiste: was man oft braucht oben, System unten.
+struct SettingsTabGroup: Identifiable {
+    let title: String
+    let tabs: [SettingsTab]
+    var id: String { title }
+
+    static let all: [SettingsTabGroup] = [
+        SettingsTabGroup(title: "Diktat", tabs: [.general, .recognition, .ai, .styles]),
+        SettingsTabGroup(title: "Persönlich", tabs: [.dictionary, .snippets, .history]),
+        SettingsTabGroup(title: "System", tabs: [.permissions, .about]),
+    ]
+}
+
 final class SettingsTabState: ObservableObject {
     @Published var tab: SettingsTab = .general
 }
@@ -73,9 +86,13 @@ struct SettingsView: View {
         let selection = Binding<SettingsTab?>(get: { tabState.tab }, set: { if let t = $0 { tabState.tab = t } })
         NavigationSplitView {
             List(selection: selection) {
-                ForEach(SettingsTab.allCases) { t in
-                    Label { Text(t.title) } icon: { IconTile(symbol: t.icon, color: t.color) }
-                        .tag(t)
+                ForEach(SettingsTabGroup.all) { group in
+                    Section(group.title) {
+                        ForEach(group.tabs) { t in
+                            Label { Text(t.title) } icon: { IconTile(symbol: t.icon, color: t.color) }
+                                .tag(t)
+                        }
+                    }
                 }
             }
             .navigationSplitViewColumnWidth(min: 190, ideal: 210)
@@ -103,6 +120,68 @@ struct SettingsView: View {
 
 // MARK: - Allgemein
 
+/// Oben in „Allgemein“: Ist Flüster bereit, welche Taste, und gleich hier ausprobieren.
+struct StatusHero: View {
+    @ObservedObject var store: SettingsStore
+    let delegate: AppDelegate
+    @State private var sample = ""
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let problem = issue
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 14) {
+                    Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 52, height: 52)
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Circle().fill(problem == nil ? Color.green : Color.orange).frame(width: 8, height: 8)
+                            Text(problem == nil ? "Bereit" : "Noch nicht bereit").font(.headline)
+                        }
+                        if let problem {
+                            Text(problem).font(.callout).foregroundStyle(.secondary)
+                        } else {
+                            HStack(spacing: 6) {
+                                KeyCap(text: store.s.hotkeyLabel)
+                                Text("halten, sprechen, loslassen").foregroundStyle(.secondary)
+                            }
+                            .font(.callout)
+                        }
+                    }
+                    Spacer()
+                    if problem != nil {
+                        Button("Beheben") { Permissions.promptAccessibility(); Permissions.openPrivacy("Privacy_Accessibility") }
+                            .buttonStyle(.borderedProminent)
+                    }
+                }
+                TextField("Hier reinklicken und ausprobieren …", text: $sample, axis: .vertical)
+                    .lineLimit(2...4)
+                    .textFieldStyle(.roundedBorder)
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    private var issue: String? {
+        if !Permissions.microphoneGranted { return "Mikrofon nicht freigegeben – unter Berechtigungen erlauben." }
+        if !Permissions.accessibility { return "Bedienungshilfen fehlen – ohne sie reagiert die Taste nicht." }
+        if !delegate.hotkeyActive { return "Taste inaktiv – unter Berechtigungen neu starten." }
+        return nil
+    }
+}
+
+/// Taste wie auf der Tastatur gezeichnet.
+struct KeyCap: View {
+    let text: String
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12, weight: .semibold, design: .rounded))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.primary.opacity(0.08)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.18), lineWidth: 0.75))
+    }
+}
+
 struct GeneralPane: View {
     @ObservedObject var store: SettingsStore
     let delegate: AppDelegate
@@ -115,6 +194,9 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
+            Section {
+                StatusHero(store: store, delegate: delegate)
+            }
             Section {
                 Picker("Diktat-Taste", selection: Binding(get: { store.s.hotkey }, set: { v in
                     if v == .custom && store.s.customHotkeyCode < 0 { startCapture() } else { store.s.hotkey = v }
@@ -823,7 +905,7 @@ struct PermissionsPane: View {
                     PermissionRow(title: "Diktat-Taste aktiv", detail: "Startet automatisch, sobald Bedienungshilfen erlaubt sind.",
                                   ok: delegate.hotkeyActive, actionTitle: "Neu starten", action: { delegate.restartHotkey() })
                 } header: { Text("Freigaben") } footer: {
-                    Text("Nach einem Update von Flüster musst du Flüster unter Bedienungshilfen evtl. einmal entfernen (–) und neu hinzufügen (+), weil sich die Signatur ändert.")
+                    Text("Seit 1.4.1 bleiben die Freigaben bei Updates erhalten. Reagiert die Taste trotzdem nicht: Flüster unter Bedienungshilfen einmal entfernen (–) und neu hinzufügen (+).")
                         .foregroundStyle(.secondary)
                 }
                 Section("Fn-/🌐-Taste") {

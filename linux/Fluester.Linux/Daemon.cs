@@ -62,8 +62,9 @@ sealed class Daemon : IDisposable
         Log.Write($"Dienst startet · {Desktop.Session} · {Desktop.DesktopName}");
         Console.WriteLine($"Flüster läuft ({Desktop.Session}, {Desktop.DesktopName}). Beenden mit Strg+C.");
 
-        tracker.Pressed += cmd => Post(() => Handle(gestures.Press(Now, cmd && store.Current.CommandModeEnabled)));
-        tracker.Released += () => Post(() => Handle(gestures.Release(Now)));
+        // Zeitpunkt beim Tastendruck messen, nicht erst, wenn die Warteschlange dran ist (Mikrofon öffnet, Text wird eingefügt)
+        tracker.Pressed += cmd => { var at = Now; Post(() => Handle(gestures.Press(at, cmd && store.Current.CommandModeEnabled))); };
+        tracker.Released += () => { var at = Now; Post(() => Handle(gestures.Release(at))); };
         tracker.CommandModifier += () => Post(UpgradeToCommand);
         tracker.OtherKey += () => Post(gestures.OtherKeyPressed);
         tracker.Escape += () => Post(() => { if (state != State.Idle) Cancel(true); });
@@ -272,6 +273,8 @@ sealed class Daemon : IDisposable
             }
             return;
         }
+        // Leiste sofort zeigen – Fenster, Markierung und Mikrofon brauchen jeweils ein Hilfsprogramm und kurz Zeit
+        if (BarOk) bar!.Listening(false, command);
         target = Desktop.ActiveWindow();
         isCommand = command;
         selection = command ? Desktop.GetClipboard(primary: true) : null;
@@ -303,8 +306,7 @@ sealed class Daemon : IDisposable
         state = State.Recording;
         var s = store.Current;
         if (s.Sounds) Desktop.Sound("start");
-        if (BarOk) bar!.Listening(false, command);
-        else if (s.Notifications) Desktop.Notify(command ? "✨ Flüster hört zu (Command Mode)" : "🎙 Flüster hört zu", "Loslassen zum Beenden · doppelt tippen = freihändig");
+        if (!BarOk && s.Notifications) Desktop.Notify(command ? "✨ Flüster hört zu (Command Mode)" : "🎙 Flüster hört zu", "Loslassen zum Beenden · doppelt tippen = freihändig");
     }
 
     /// <summary>Nur kurz getippt (kein Halten, kein zweiter Tipp): Aufnahme verwerfen und erklären, statt still nichts zu tun.</summary>

@@ -112,6 +112,28 @@ sealed class SettingsForm : Form
     {
         var s = store.Current;
         pb.Header("Allgemein", "Taste halten, sprechen, loslassen – der Text landet dort, wo der Cursor steht.");
+
+        // Auf einen Blick: bereit? welche Taste? gleich hier ausprobieren
+        var hero = pb.Card();
+        bool ready = controller.HotkeyActive;
+        var status = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Color.Transparent, Margin = new Padding(0) };
+        status.Controls.Add(new Label
+        {
+            Text = ready ? "●  Bereit" : "●  Taste nicht aktiv", AutoSize = true, Font = Theme.Bold,
+            ForeColor = ready ? Theme.Good : Theme.Warn, Margin = new Padding(0, 4, 12, 0),
+        });
+        status.Controls.Add(new Label
+        {
+            Text = ready ? $"{s.HotkeyLabel()} halten, sprechen, loslassen · 2× tippen = freihändig" : "Flüster neu starten oder unten eine andere Taste wählen",
+            AutoSize = true, ForeColor = Theme.Secondary, Margin = new Padding(0, 4, 0, 0),
+        });
+        hero.Full(status);
+        hero.Full(new TextBox
+        {
+            Multiline = true, Height = 54, PlaceholderText = "Hier reinklicken und ausprobieren …",
+            BackColor = Theme.Window, ForeColor = Theme.Text, BorderStyle = BorderStyle.FixedSingle, ScrollBars = ScrollBars.Vertical,
+        });
+
         pb.Section("Diktat-Taste");
         var c = pb.Card();
         var keyStatus = new Label { AutoSize = true, ForeColor = Theme.Secondary, MaximumSize = new Size(420, 0) };
@@ -143,8 +165,6 @@ sealed class SettingsForm : Form
         c.Check("Doppeltipp: freihändig diktieren (nochmal tippen zum Beenden)", s.HandsFreeDoubleTap, v => Update(x => x.HandsFreeDoubleTap = v));
         c.Check("Command Mode: Taste + Umschalt halten, markierten Text per Sprache bearbeiten", s.CommandModeEnabled, v => Update(x => x.CommandModeEnabled = v),
             "z. B. Text markieren → Strg rechts + Umschalt halten → „mach das förmlicher“. Braucht ein Sprachmodell (KI-Bereinigung).");
-        c.Row("Status", new Label { Text = controller.HotkeyActive ? "✓ Taste aktiv" : "✗ Taste nicht aktiv – Flüster neu starten", AutoSize = true,
-            ForeColor = controller.HotkeyActive ? Theme.Good : Theme.Warn });
 
         pb.Section("Einfügen");
         var ins = pb.Card();

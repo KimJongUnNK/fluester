@@ -2,6 +2,17 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.5.0] – 2026-12-23
+
+Schneller beim Tastendruck, aufgeräumtere Oberfläche.
+
+- **Taste reagiert sofort (Mac):** Die Tastenerkennung läuft jetzt auf einem eigenen Thread statt auf dem der Oberfläche. War die App kurz beschäftigt (Fenster zeichnen, Text einfügen), kam der Tastendruck verspätet an – bei längerer Blockade schaltete macOS die Erkennung sogar kurz ab, und Drücken oder Loslassen ging verloren. Halten und Doppeltipp werden mit dem echten Zeitpunkt des Tastendrucks ausgewertet.
+- **Aufnahmestart ohne Hänger (Mac):** Fenstertitel und Markierung der Ziel-App fragt Flüster jetzt im Hintergrund ab und wartet höchstens eine halbe Sekunde. Bei Chrome, Slack und anderen Electron-Apps hielt das vorher den Start auf.
+- **Leiste und Ton sofort (Windows, Linux):** Leiste und Start-Ton kommen jetzt beim Tastendruck, das Mikrofon öffnet parallel. Vorher erschienen sie erst, wenn das Mikrofon offen war. Halten und Doppeltipp werden mit dem Zeitpunkt aus der Tastenerkennung ausgewertet.
+- **Neue Leiste (alle Systeme):** Dunkles Glas mit feinem Rand, roter Aufnahme-Punkt mit Puls-Ring, ruhigere Wellenform (laut = heller), Zeit immer sichtbar, Stopp-Knopf rot hervorgehoben, beim Schreiben hüpfende Punkte.
+- **Einstellungen (Mac):** Seitenleiste in Gruppen (Diktat, Persönlich, System). Oben in „Allgemein“ eine Status-Karte: bereit oder nicht, welche Taste, mit Testfeld zum Ausprobieren und „Beheben“-Knopf, wenn eine Freigabe fehlt.
+- **Einstellungen (Windows):** Status-Karte mit Taste und Testfeld oben in „Allgemein“, Karten mit feinem Rahmen.
+
 ## [1.4.2] – 2026-12-09
 
 - **Mac – AirPods-Mikrofon ohne Wartezeit:** AirPods & Co. brauchen beim Öffnen des Mikrofons 1–2 Sekunden zum Umschalten (Lautstärke-Anzeige oben, Musik kurz dumpf) – so lange kam nichts an. Das Mikrofon bleibt jetzt nach einem Diktat 2 Minuten offen (einstellbar: Aus, 30 s, 2 min, 10 min, immer). Das nächste Diktat startet sofort, mit 0,3 s Vorlauf, damit die erste Silbe nicht fehlt.

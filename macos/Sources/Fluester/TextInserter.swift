@@ -114,6 +114,8 @@ enum TextInserter {
 
     static func focusedElement() -> AXUIElement? {
         let system = AXUIElementCreateSystemWide()
+        // Hängt die App vorne, nicht die üblichen 6 s warten (gilt für alle Abfragen über dieses Element)
+        AXUIElementSetMessagingTimeout(system, 0.5)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success, let v = value else { return nil }
         // swiftlint:disable:next force_cast

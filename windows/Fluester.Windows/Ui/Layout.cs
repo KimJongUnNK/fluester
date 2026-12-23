@@ -78,6 +78,16 @@ class Card : TableLayoutPanel
         Padding = new Padding(16, 10, 16, 10);
         Margin = new Padding(0, 0, 0, 10);
         CellBorderStyle = TableLayoutPanelCellBorderStyle.None;
+        DoubleBuffered = true;
+        ResizeRedraw = true;
+    }
+
+    /// <summary>Feiner Rahmen wie bei den Windows-11-Einstellungen.</summary>
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e);
+        using var pen = new Pen(Theme.Border, 1);
+        e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
     }
 
     /// <summary>Zeile: Titel (+ kleiner Hilfetext) links, Steuerelement rechts.</summary>

@@ -83,9 +83,17 @@ sealed class AudioRecorder : IDisposable
         return Default(en);
     }
 
+    /// <summary>Start und Stopp nacheinander, nie gleichzeitig (der Controller startet im Hintergrund).</summary>
+    readonly object startGate = new();
+
     public void Start(string deviceId, string deviceName = "")
     {
-        Stop();
+        lock (startGate) StartLocked(deviceId, deviceName);
+    }
+
+    void StartLocked(string deviceId, string deviceName)
+    {
+        StopLocked();
         lock (gate) { segments.Clear(); stopping = false; switched = false; }
         using var en = new MMDeviceEnumerator();
         var device = Find(en, deviceId, deviceName) ?? throw new FluesterException("Kein Mikrofon gefunden – Einstellungen › Allgemein › Mikrofon");
@@ -225,8 +233,13 @@ sealed class AudioRecorder : IDisposable
         c.Dispose();
     }
 
-    /// <summary>Beendet die Aufnahme und liefert 16 kHz mono.</summary>
+    /// <summary>Beendet die Aufnahme und liefert 16 kHz mono. Wartet, falls das Mikrofon gerade noch öffnet.</summary>
     public float[] Stop()
+    {
+        lock (startGate) return StopLocked();
+    }
+
+    float[] StopLocked()
     {
         lock (gate) stopping = true;
         Dispose(TakeCapture());
