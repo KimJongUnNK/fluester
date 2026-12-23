@@ -386,32 +386,47 @@ sealed class Overlay : IDisposable
         Cairo.cairo_set_source_rgba(cr, 0, 0, 0, 0);
         Cairo.cairo_paint(cr);
         Cairo.cairo_set_operator(cr, Cairo.OPERATOR_OVER);
+        // Dunkles Glas: oben etwas heller, feiner heller Rand oben, dunkler unten
+        double alpha = p == Phase.Idle ? 0.6 : 0.94;
         Pill(cr, 0.5, 0.5, w - 1, h - 1);
-        Cairo.cairo_set_source_rgba(cr, 14 / 255.0, 14 / 255.0, 18 / 255.0, p == Phase.Idle ? 0.6 : 0.93);
+        var bg = Cairo.cairo_pattern_create_linear(0, 0, 0, h);
+        Cairo.cairo_pattern_add_color_stop_rgba(bg, 0, 34 / 255.0, 34 / 255.0, 42 / 255.0, alpha);
+        Cairo.cairo_pattern_add_color_stop_rgba(bg, 1, 12 / 255.0, 12 / 255.0, 16 / 255.0, alpha);
+        Cairo.cairo_set_source(cr, bg);
         Cairo.cairo_fill_preserve(cr);
-        Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.24);
+        Cairo.cairo_pattern_destroy(bg);
+        var rim = Cairo.cairo_pattern_create_linear(0, 0, 0, h);
+        Cairo.cairo_pattern_add_color_stop_rgba(rim, 0, 1, 1, 1, 0.28);
+        Cairo.cairo_pattern_add_color_stop_rgba(rim, 1, 1, 1, 1, 0.07);
+        Cairo.cairo_set_source(cr, rim);
         Cairo.cairo_set_line_width(cr, 1);
         Cairo.cairo_stroke(cr);
+        Cairo.cairo_pattern_destroy(rim);
 
         double cy = h / 2.0, left = 16 * s;
-        var (ar, ag, ab) = cmd ? (180 / 255.0, 140 / 255.0, 1.0) : (1.0, 72 / 255.0, 88 / 255.0);
+        var (ar, ag, ab) = cmd ? (184 / 255.0, 153 / 255.0, 1.0) : (1.0, 77 / 255.0, 69 / 255.0);
         Cairo.cairo_select_font_face(cr, font, 0, 1 /* bold */);
         Cairo.cairo_set_font_size(cr, fontSize);
         switch (p)
         {
             case Phase.Listening:
             {
-                // Pulsierender Punkt (rot) bzw. Command Mode (violett)
-                double pulse = 4.5 * s + (Math.Sin(t * 6) + 1) * 1.2 * s;
-                Cairo.cairo_set_source_rgba(cr, ar, ag, ab, 1);
-                Cairo.cairo_arc(cr, left + 4 * s, cy, pulse, 0, 2 * Math.PI);
+                // Punkt (rot) bzw. violett im Command Mode, mit Ring, der sich ausbreitet und verblasst
+                double ph = t * 0.9 % 1.0;
+                Cairo.cairo_set_source_rgba(cr, ar, ag, ab, (1 - ph) * 0.45);
+                Cairo.cairo_arc(cr, left + 4 * s, cy, 4 * s + ph * 6 * s, 0, 2 * Math.PI);
                 Cairo.cairo_fill(cr);
-                // Wellenform
-                double bx = left + 22 * s, bw = 3 * s, gap = 2.6 * s, maxH = h - 16 * s;
-                Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.94);
+                Cairo.cairo_set_source_rgba(cr, ar, ag, ab, 1);
+                Cairo.cairo_arc(cr, left + 4 * s, cy, 4 * s, 0, 2 * Math.PI);
+                Cairo.cairo_fill(cr);
+                // Wellenform: abgerundete Balken, lauter = heller
+                double bx = left + 22 * s, bw = 2.6 * s, gap = 2.2 * s, maxH = h - 18 * s;
+                var (tr, tg, tb) = cmd ? (184 / 255.0, 153 / 255.0, 1.0) : (1.0, 1.0, 1.0);
                 for (int i = 0; i < lv.Length; i++)
                 {
-                    double bh = Math.Max(3 * s, lv[i] * maxH);
+                    double v = Math.Clamp(lv[i], 0, 1);
+                    double bh = Math.Max(3 * s, Math.Pow(v, 0.8) * maxH);
+                    Cairo.cairo_set_source_rgba(cr, tr, tg, tb, 0.47 + 0.53 * v);
                     Pill(cr, bx + i * (bw + gap), cy - bh / 2, bw, bh);
                     Cairo.cairo_fill(cr);
                 }
@@ -428,7 +443,8 @@ sealed class Overlay : IDisposable
                 for (int i = 0; i < 3; i++)
                 {
                     double a = 0.35 + 0.65 * Math.Max(0, Math.Sin(t * 5 - i * 0.7));
-                    Cairo.cairo_set_source_rgba(cr, ar, ag, ab, a);
+                    // Weiß beim Schreiben (Rot heißt „nimmt auf“), violett im Command Mode
+                    if (cmd) Cairo.cairo_set_source_rgba(cr, ar, ag, ab, a); else Cairo.cairo_set_source_rgba(cr, 1, 1, 1, a);
                     Cairo.cairo_arc(cr, left + 3 * s + i * 9 * s, cy, 3 * s, 0, 2 * Math.PI);
                     Cairo.cairo_fill(cr);
                 }
@@ -475,7 +491,8 @@ sealed class Overlay : IDisposable
         var (stop, cancel) = Buttons(p, w, h, s);
         if (stop.D > 0)
         {
-            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
+            // Stopp ist der Hauptknopf: rot wie die Aufnahme
+            Cairo.cairo_set_source_rgba(cr, 1, 77 / 255.0, 69 / 255.0, 0.88);
             Cairo.cairo_arc(cr, stop.X + stop.D / 2, stop.Y + stop.D / 2, stop.D / 2, 0, 2 * Math.PI);
             Cairo.cairo_fill(cr);
             double q = 9 * s;
@@ -698,6 +715,10 @@ sealed class Overlay : IDisposable
         [DllImport(Lib)] public static extern IntPtr cairo_xlib_surface_create(IntPtr dpy, ulong drawable, IntPtr visual, int w, int h);
         [DllImport(Lib)] public static extern void cairo_xlib_surface_set_size(IntPtr surface, int w, int h);
         [DllImport(Lib)] public static extern IntPtr cairo_image_surface_create(int format, int w, int h);
+        [DllImport(Lib)] public static extern IntPtr cairo_pattern_create_linear(double x0, double y0, double x1, double y1);
+        [DllImport(Lib)] public static extern void cairo_pattern_add_color_stop_rgba(IntPtr pattern, double offset, double r, double g, double b, double a);
+        [DllImport(Lib)] public static extern void cairo_set_source(IntPtr cr, IntPtr pattern);
+        [DllImport(Lib)] public static extern void cairo_pattern_destroy(IntPtr pattern);
         [DllImport(Lib)] public static extern int cairo_surface_write_to_png(IntPtr surface, [MarshalAs(UnmanagedType.LPUTF8Str)] string path);
         [DllImport(Lib)] public static extern void cairo_surface_flush(IntPtr surface);
         [DllImport(Lib)] public static extern void cairo_surface_destroy(IntPtr surface);

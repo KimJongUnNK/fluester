@@ -186,8 +186,13 @@ sealed class FlowBar : System.Windows.Forms.Form
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.Clear(Color.Transparent);
             using var pill = Pill(new RectangleF(0.5f, 0.5f, w - 1, h - 1));
-            using (var bg = new SolidBrush(Color.FromArgb(phase == BarPhase.Idle ? 150 : 236, 14, 14, 18))) g.FillPath(bg, pill);
-            using (var border = new Pen(Color.FromArgb(60, 255, 255, 255), 1f)) g.DrawPath(border, pill);
+            // Dunkles Glas: oben etwas heller, feiner heller Rand oben, dunkler unten
+            int alpha = phase == BarPhase.Idle ? 150 : 240;
+            using (var bg = new LinearGradientBrush(new RectangleF(0, 0, w, h), Color.FromArgb(alpha, 34, 34, 42), Color.FromArgb(alpha, 12, 12, 16), 90f))
+                g.FillPath(bg, pill);
+            using (var border = new LinearGradientBrush(new RectangleF(0, 0, w, h), Color.FromArgb(70, 255, 255, 255), Color.FromArgb(18, 255, 255, 255), 90f))
+            using (var pen = new Pen(border, 1f))
+                g.DrawPath(pen, pill);
             if (phase != BarPhase.Idle) DrawContent(g, w, h, s, font);
         }
         Blit(bmp, x, y);
@@ -197,22 +202,27 @@ sealed class FlowBar : System.Windows.Forms.Form
     {
         float cy = h / 2f;
         float left = 16 * s;
-        var accent = command ? Color.FromArgb(180, 140, 255) : Color.FromArgb(255, 72, 88);
+        var accent = command ? Color.FromArgb(184, 153, 255) : Color.FromArgb(255, 77, 69);
         double t = KeyboardHook.Clock.Elapsed.TotalSeconds;
         switch (phase)
         {
             case BarPhase.Listening:
             {
-                // Pulsierender Punkt (rot) bzw. Funke (Command Mode, violett)
-                float pulse = 4.5f * s + (float)(Math.Sin(t * 6) + 1) * 1.2f * s;
-                using (var b = new SolidBrush(accent)) g.FillEllipse(b, left - pulse + 4 * s, cy - pulse, pulse * 2, pulse * 2);
-                // Wellenform
-                float bx = left + 22 * s, bw = 3f * s, gap = 2.6f * s, maxH = h - 16 * s;
-                using var bar = new SolidBrush(Color.FromArgb(240, 255, 255, 255));
+                // Punkt (rot) bzw. violett im Command Mode, mit Ring, der sich ausbreitet und verblasst
+                float dotCx = left + 4 * s;
+                double ph = t * 0.9 % 1.0;
+                float ring = (float)(4 * s + ph * 6 * s);
+                using (var rb = new SolidBrush(Color.FromArgb((int)((1 - ph) * 110), accent)))
+                    g.FillEllipse(rb, dotCx - ring, cy - ring, ring * 2, ring * 2);
+                using (var b = new SolidBrush(accent)) g.FillEllipse(b, dotCx - 4 * s, cy - 4 * s, 8 * s, 8 * s);
+                // Wellenform: abgerundete Balken, lauter = heller
+                float bx = left + 22 * s, bw = 2.6f * s, gap = 2.2f * s, maxH = h - 18 * s;
+                var tint = command ? Color.FromArgb(184, 153, 255) : Color.White;
                 for (int i = 0; i < levels.Length; i++)
                 {
-                    float lv = levels[(levelIndex + i) % levels.Length];
-                    float bh = Math.Max(3 * s, lv * maxH);
+                    float lv = Math.Clamp(levels[(levelIndex + i) % levels.Length], 0f, 1f);
+                    float bh = Math.Max(3 * s, (float)Math.Pow(lv, 0.8) * maxH);
+                    using var bar = new SolidBrush(Color.FromArgb((int)(120 + 135 * lv), tint));
                     using var path = Pill(new RectangleF(bx + i * (bw + gap), cy - bh / 2, bw, bh));
                     g.FillPath(bar, path);
                 }
@@ -230,7 +240,8 @@ sealed class FlowBar : System.Windows.Forms.Form
                 for (int i = 0; i < 3; i++)
                 {
                     float a = (float)(0.35 + 0.65 * Math.Max(0, Math.Sin(t * 5 - i * 0.7)));
-                    using var b = new SolidBrush(Color.FromArgb((int)(a * 255), accent));
+                    // Weiß beim Schreiben (Rot heißt „nimmt auf“), violett im Command Mode
+                    using var b = new SolidBrush(Color.FromArgb((int)(a * 255), command ? accent : Color.White));
                     g.FillEllipse(b, left + i * 9 * s, cy - 3 * s, 6 * s, 6 * s);
                 }
                 DrawText(g, message, font, left + 32 * s, cy, Color.White);
@@ -263,7 +274,8 @@ sealed class FlowBar : System.Windows.Forms.Form
     {
         if (!stopRect.IsEmpty)
         {
-            using (var b = new SolidBrush(Color.FromArgb(hover == 1 ? 90 : 46, 255, 255, 255))) g.FillEllipse(b, stopRect);
+            // Stopp ist der Hauptknopf: rot wie die Aufnahme
+            using (var b = new SolidBrush(Color.FromArgb(hover == 1 ? 255 : 215, 255, 77, 69))) g.FillEllipse(b, stopRect);
             float q = 9 * s;
             using var sq = new GraphicsPath();
             var r = new RectangleF(stopRect.X + (stopRect.Width - q) / 2, stopRect.Y + (stopRect.Height - q) / 2, q, q);

@@ -13,8 +13,10 @@ namespace Fluester.Windows;
 /// Die Rückmeldungen gehen asynchron an den UI-Thread.</summary>
 sealed class KeyboardHook : IDisposable
 {
-    public event Action<bool>? Pressed;          // command?
-    public event Action? Released;
+    /// <summary>Taste gedrückt: Command-Modus?, Zeitpunkt (Sekunden auf <see cref="Clock"/>, im Hook gemessen).</summary>
+    public event Action<bool, double>? Pressed;
+    /// <summary>Taste losgelassen: Zeitpunkt (im Hook gemessen – nicht erst, wenn der UI-Thread Zeit hat).</summary>
+    public event Action<double>? Released;
     public event Action? CommandModifier;
     public event Action? OtherKey;
     public event Action? EscapePressed;
@@ -188,12 +190,14 @@ sealed class KeyboardHook : IDisposable
                     hotkeyDown = true;
                     comboUsedWin = true;
                     bool cmd = shiftDown;
-                    Post(() => Pressed?.Invoke(cmd));
+                    var at = Clock.Elapsed.TotalSeconds;
+                    Post(() => Pressed?.Invoke(cmd, at));
                 }
                 else if (hotkeyDown && (!ctrlDown || !winDown))
                 {
                     hotkeyDown = false;
-                    Post(() => Released?.Invoke());
+                    var at2 = Clock.Elapsed.TotalSeconds;
+                    Post(() => Released?.Invoke(at2));
                 }
                 // Win losgelassen nach der Kombination: unbelegte Taste dazwischen, sonst öffnet das Startmenü
                 if (up && IsWin(vk) && comboUsedWin)
@@ -210,12 +214,14 @@ sealed class KeyboardHook : IDisposable
             {
                 hotkeyDown = true;
                 bool cmd = shiftDown;
-                Post(() => Pressed?.Invoke(cmd));
+                var at = Clock.Elapsed.TotalSeconds;
+                Post(() => Pressed?.Invoke(cmd, at));
             }
             else if (up && hotkeyDown)
             {
                 hotkeyDown = false;
-                Post(() => Released?.Invoke());
+                var at2 = Clock.Elapsed.TotalSeconds;
+                Post(() => Released?.Invoke(at2));
             }
             // Feststelltaste/F8/AltGr/eigene Taste schlucken (kein Umschalten, kein Menü); Strg rechts und andere
             // Strg-/Win-Tasten durchlassen, sonst klemmen Kürzel wie Strg+C

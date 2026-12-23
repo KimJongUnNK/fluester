@@ -14,7 +14,13 @@ final class DictationController {
     private let hotkey = HotkeyMonitor()
     private let gestures = HotkeyGestures()
 
-    private(set) var state: State = .idle { didSet { onStateChange?() } }
+    private(set) var state: State = .idle {
+        didSet {
+            // Esc nur schlucken, solange es etwas abzubrechen gibt (entscheidet der Tasten-Thread ohne Rückfrage)
+            hotkey.swallowEscape = state != .idle
+            onStateChange?()
+        }
+    }
     private(set) var lastError: String?
     var onStateChange: (() -> Void)?
     var onNeedsPermissions: (() -> Void)?
@@ -22,6 +28,9 @@ final class DictationController {
     private var isCommand = false
     private var target = TargetApp(name: "", bundleID: "", pid: 0, windowTitle: nil)
     private var selection: String?
+    /// Fenstertitel und Markierung der Ziel-App – im Hintergrund abgefragt, denn Bedienungshilfen-Abfragen an
+    /// Chrome, Slack & Co. dauern teils spürbar und hielten früher den Aufnahmestart auf.
+    private var contextLookup: Task<(title: String?, selection: String?), Never>?
     private var ticker: Timer?
     private var work: Task<Void, Never>?
     private var hotkeyRetry: Timer?
@@ -50,11 +59,11 @@ final class DictationController {
         recorder.onLive = { [weak self] recording in
             MainActor.assumeIsolated { self?.microphoneLive(recording) }
         }
-        hotkey.onPress = { [weak self] command in
-            MainActor.assumeIsolated { self?.keyDown(command: command) }
+        hotkey.onPress = { [weak self] command, time in
+            MainActor.assumeIsolated { self?.keyDown(command: command, at: time) }
         }
-        hotkey.onRelease = { [weak self] in
-            MainActor.assumeIsolated { self?.keyUp() }
+        hotkey.onRelease = { [weak self] time in
+            MainActor.assumeIsolated { self?.keyUp(at: time) }
         }
         hotkey.onCommandModifier = { [weak self] in
             MainActor.assumeIsolated { self?.upgradeToCommand() }
@@ -63,7 +72,7 @@ final class DictationController {
             MainActor.assumeIsolated { self?.gestures.otherKeyPressed() }
         }
         hotkey.onEscape = { [weak self] in
-            MainActor.assumeIsolated { self?.escape() ?? false }
+            MainActor.assumeIsolated { _ = self?.escape() }
         }
         // Knöpfe auf der Leiste – falls die Taste mal nicht reagiert
         bar.model.onStop = { [weak self] in
@@ -125,19 +134,21 @@ final class DictationController {
 
     // MARK: Taste
 
-    private func keyDown(command: Bool) {
-        let now = ProcessInfo.processInfo.systemUptime
-        handle(gestures.press(at: now, command: command && store.s.commandModeEnabled))
+    /// Zeitpunkte kommen vom Tastendruck selbst, nicht vom Moment der Verarbeitung – so bleiben Halten und
+    /// Doppeltipp richtig, auch wenn der Main-Thread kurz beschäftigt war.
+    private func keyDown(command: Bool, at time: TimeInterval) {
+        handle(gestures.press(at: time, command: command && store.s.commandModeEnabled))
     }
 
-    private func keyUp() {
-        handle(gestures.release(at: ProcessInfo.processInfo.systemUptime))
+    private func keyUp(at time: TimeInterval) {
+        handle(gestures.release(at: time))
     }
 
     private func upgradeToCommand() {
         guard state == .recording, !isCommand, store.s.commandModeEnabled, recorder.elapsed < 1.5 else { return }
         isCommand = true
-        selection = TextInserter.selectedTextAX()
+        let pid = target.pid
+        contextLookup = Self.lookUpContext(pid: pid, selection: true)
         bar.set(.listening(handsFree: gestures.state == .handsFree, command: true))
     }
 
@@ -221,7 +232,8 @@ final class DictationController {
         }
         isCommand = command
         target = TargetApp.current()
-        selection = command ? TextInserter.selectedTextAX() : nil
+        selection = nil
+        contextLookup = Self.lookUpContext(pid: target.pid, selection: command)
         // Das Mikrofon öffnet im Hintergrund – die Taste bleibt sofort ansprechbar (Loslassen, Doppeltipp),
         // auch wenn ein Gerät mal eine Sekunde zum Aufwachen braucht.
         recordingID += 1
@@ -304,10 +316,21 @@ final class DictationController {
         state = .processing
         bar.set(.processing(command: isCommand))
         let command = isCommand
-        let target = self.target
-        let selection = self.selection
+        var target = self.target
+        let lookup = contextLookup
+        contextLookup = nil
         work = Task { [weak self] in
-            await self?.process(samples: samples, seconds: seconds, command: command, target: target, selection: selection)
+            // Höchstens so lange wie die Abfrage selbst (≤ 0,5 s Zeitgrenze) – meist längst fertig
+            let context = await lookup?.value
+            target.windowTitle = context?.title
+            await self?.process(samples: samples, seconds: seconds, command: command, target: target, selection: context?.selection)
+        }
+    }
+
+    /// Fenstertitel (für den Schreibstil) und – im Command Mode – die Markierung, im Hintergrund.
+    private static func lookUpContext(pid: pid_t, selection: Bool) -> Task<(title: String?, selection: String?), Never> {
+        Task.detached(priority: .userInitiated) {
+            (TargetApp.windowTitle(pid: pid), selection ? TextInserter.selectedTextAX() : nil)
         }
     }
 

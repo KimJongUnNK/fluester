@@ -40,8 +40,9 @@ sealed class DictationController : IDisposable
 
     public void Start()
     {
-        hook.Pressed += cmd => Handle(gestures.Press(Now, cmd && store.Current.CommandModeEnabled));
-        hook.Released += () => Handle(gestures.Release(Now));
+        // Zeitpunkte aus dem Hook: Halten/Doppeltipp stimmen auch, wenn der UI-Thread kurz beschäftigt war
+        hook.Pressed += (cmd, at) => Handle(gestures.Press(at, cmd && store.Current.CommandModeEnabled));
+        hook.Released += at => Handle(gestures.Release(at));
         hook.CommandModifier += UpgradeToCommand;
         hook.OtherKey += () => gestures.OtherKeyPressed();
         hook.EscapePressed += () => Cancel(explicitly: true);
@@ -140,6 +141,18 @@ sealed class DictationController : IDisposable
         }
     }
 
+    /// <summary>Mikrofon-Aufgaben nacheinander im Hintergrund – Öffnen dauert je nach Gerät (Bluetooth, USB-Hub)
+    /// spürbar, und solange sollen Leiste und Ton schon da sein und die Taste ansprechbar bleiben.</summary>
+    Task audio = Task.CompletedTask;
+    int recordingId;
+
+    Task<T> Audio<T>(Func<T> work)
+    {
+        var t = audio.ContinueWith(_ => work(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        audio = t;
+        return t;
+    }
+
     void BeginRecording(bool command, ForegroundInfo? fixedTarget = null)
     {
         if (State == DictationState.Processing) { gestures.Reset(); return; }
@@ -147,24 +160,33 @@ sealed class DictationController : IDisposable
         target = fixedTarget ?? ForegroundInfo.Current();
         isCommand = command;
         selection = command ? TextInserter.CopySelection() : null;
-        try
-        {
-            var s = store.Current;
-            recorder.Start(s.MicrophoneId, s.MicrophoneName);
-            // Unter neuer Id wiedergefunden (anderer USB-Port/Hub) oder Name noch nicht gemerkt → für nächstes Mal speichern
-            if (recorder.Selected is { } mic && (mic.Id != s.MicrophoneId || mic.Name != s.MicrophoneName))
-                store.Update(x => { x.MicrophoneId = mic.Id; x.MicrophoneName = mic.Name; });
-        }
-        catch (Exception e)
-        {
-            gestures.Reset();
-            Fail(e.Message);
-            return;
-        }
+        var s = store.Current;
+        int id = ++recordingId;
+        // Sofort Rückmeldung – das Mikrofon öffnet parallel
         Sounds.Start();
         State = DictationState.Recording;
         Bar.Listening(handsFree: false, command);
         StateChanged?.Invoke();
+        var ui = SynchronizationContext.Current;
+        Audio(() => { recorder.Start(s.MicrophoneId, s.MicrophoneName); return recorder.Selected; })
+            .ContinueWith(t => ui?.Post(_ => MicrophoneStarted(id, t, s), null), TaskScheduler.Default);
+    }
+
+    /// <summary>Rückmeldung vom Mikrofon. Gehört sie zu einer schon beendeten Aufnahme, nichts tun.</summary>
+    void MicrophoneStarted(int id, Task<Microphone?> start, Settings s)
+    {
+        if (id != recordingId || State != DictationState.Recording) return;
+        if (start.Exception is { } ex)
+        {
+            gestures.Reset();
+            Audio(() => recorder.Stop());
+            var e = ex.InnerException ?? ex;
+            Fail(e is FluesterException ? e.Message : "Mikrofon: " + e.Message);
+            return;
+        }
+        // Unter neuer Id wiedergefunden (anderer USB-Port/Hub) oder Name noch nicht gemerkt → für nächstes Mal speichern
+        if (start.Result is { } mic && (mic.Id != s.MicrophoneId || mic.Name != s.MicrophoneName))
+            store.Update(x => { x.MicrophoneId = mic.Id; x.MicrophoneName = mic.Name; });
     }
 
     /// <summary>Umschalt kurz nach dem Start → Command Mode.</summary>
@@ -179,9 +201,14 @@ sealed class DictationController : IDisposable
     async void FinishRecording()
     {
         if (State != DictationState.Recording) return;
-        var samples = recorder.Stop();
-        double seconds = samples.Length / (double)AudioUtil.SampleRate;
+        // Gleich auf „Verarbeitung“, damit ein zweites Beenden (Taste + ■) nichts doppelt tut
+        State = DictationState.Processing;
+        recordingId++;
         Sounds.Stop();
+        float[] samples;
+        try { samples = await Audio(() => recorder.Stop()); }
+        catch (Exception e) { Fail("Mikrofon: " + e.Message); return; }
+        double seconds = samples.Length / (double)AudioUtil.SampleRate;
         if (seconds < 0.3)
         {
             ToIdle();
@@ -245,7 +272,7 @@ sealed class DictationController : IDisposable
 
     public void Cancel(bool explicitly)
     {
-        if (State == DictationState.Recording) recorder.Stop();
+        if (State == DictationState.Recording) { recordingId++; Audio(() => recorder.Stop()); }
         work?.Cancel();
         gestures.Reset();
         bool wasActive = State != DictationState.Idle;

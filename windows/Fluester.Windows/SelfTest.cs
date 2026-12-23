@@ -128,8 +128,8 @@ static class SelfTest
         Check(installed, "installiert", required);
         if (!installed) return;
         bool pressed = false, released = false;
-        hook.Pressed += _ => pressed = true;
-        hook.Released += () => released = true;
+        hook.Pressed += (_, _) => pressed = true;
+        hook.Released += _ => released = true;
         // Unmarkierte Eingabe (wie eine echte Taste)
         Native.SendInput(1, new[] { Untagged(Native.VK_F8, false) }, Marshal.SizeOf<Native.INPUT>());
         Pump(300);

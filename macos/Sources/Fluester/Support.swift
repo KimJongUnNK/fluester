@@ -212,19 +212,25 @@ struct TargetApp {
     var pid: pid_t
     var windowTitle: String?
 
+    /// Name, Bundle-ID und PID der App vorne – sofort, ohne Bedienungshilfen-Abfrage. Den Fenstertitel holt
+    /// `windowTitle(pid:)` im Hintergrund.
     static func current() -> TargetApp {
         let app = NSWorkspace.shared.frontmostApplication
-        let pid = app?.processIdentifier ?? 0
-        var title: String? = nil
-        if pid > 0 {
-            let axApp = AXUIElementCreateApplication(pid)
-            var win: CFTypeRef?
-            if AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win {
-                var t: CFTypeRef?
-                // swiftlint:disable:next force_cast
-                if AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success { title = t as? String }
-            }
-        }
-        return TargetApp(name: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "", pid: pid, windowTitle: title)
+        return TargetApp(name: app?.localizedName ?? "", bundleID: app?.bundleIdentifier ?? "",
+                         pid: app?.processIdentifier ?? 0, windowTitle: nil)
+    }
+
+    /// Titel des vorderen Fensters. Fragt die App über die Bedienungshilfen – darum nie auf dem Main-Thread aufrufen.
+    static func windowTitle(pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        let axApp = AXUIElementCreateApplication(pid)
+        // Hängt die App, nicht die üblichen 6 s warten
+        AXUIElementSetMessagingTimeout(axApp, 0.5)
+        var win: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(axApp, kAXFocusedWindowAttribute as CFString, &win) == .success, let w = win else { return nil }
+        var t: CFTypeRef?
+        // swiftlint:disable:next force_cast
+        guard AXUIElementCopyAttributeValue(w as! AXUIElement, kAXTitleAttribute as CFString, &t) == .success else { return nil }
+        return t as? String
     }
 }
