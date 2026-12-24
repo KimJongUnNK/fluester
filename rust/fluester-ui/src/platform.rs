@@ -133,20 +133,20 @@ impl Os {
     /// Feste Diktat-Tasten (ohne „eigene Taste“), erste = Standard.
     pub fn hotkeys(self) -> &'static [Choice] {
         match self {
-            Os::Mac => { const L1: &[Choice] = &[c("fn", "Fn / 🌐"),
-                c("rightOption", "Rechte ⌥ Option"),
-                c("rightCommand", "Rechte ⌘ Command"),
-                c("rightControl", "Rechte ⌃ Control"),
+            Os::Mac => { const L1: &[Choice] = &[c("fn", "Fn (Globus-Taste)"),
+                c("rightOption", "Rechte Option-Taste"),
+                c("rightCommand", "Rechte Command-Taste"),
+                c("rightControl", "Rechte Control-Taste"),
             ]; L1 },
             Os::Windows => { const L2: &[Choice] = &[c("rightCtrl", "Strg rechts (empfohlen)"),
                 c("ctrlWin", "Strg + Win"),
-                c("capsLock", "Feststelltaste ⇪"),
+                c("capsLock", "Feststelltaste"),
                 c("rightAlt", "Alt rechts / AltGr"),
                 c("f8", "F8"),
             ]; L2 },
             Os::Linux => { const L3: &[Choice] = &[c("rightCtrl", "Strg rechts"),
                 c("ctrlWin", "Strg + Super"),
-                c("capsLock", "Feststelltaste ⇪"),
+                c("capsLock", "Feststelltaste"),
                 c("rightAlt", "Alt rechts / AltGr"),
                 c("f8", "F8"),
             ]; L3 },
@@ -182,7 +182,7 @@ impl Os {
     /// Name der Zusatztaste für den Command Mode, wie in den Hinweisen der Apps.
     pub fn command_modifier(self) -> &'static str {
         match self {
-            Os::Mac => "⌃",
+            Os::Mac => "Control",
             _ => "Umschalt",
         }
     }

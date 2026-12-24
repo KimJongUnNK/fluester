@@ -6,12 +6,17 @@ import Security
 import Speech
 import FluesterCore
 
-/// Ordner in ~/Library/Application Support/Fluester
+/// Ordner in ~/Library/Application Support/Fluester – oder `FLUESTER_HOME` (Tests; wie fluester-ui und die .NET-Apps).
 enum AppPaths {
     static var support: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = base.appendingPathComponent("Fluester", isDirectory: true)
+        let dir: URL
+        if let home = ProcessInfo.processInfo.environment["FLUESTER_HOME"], !home.isEmpty {
+            dir = URL(fileURLWithPath: home, isDirectory: true)
+        } else {
+            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+            dir = base.appendingPathComponent("Fluester", isDirectory: true)
+        }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }

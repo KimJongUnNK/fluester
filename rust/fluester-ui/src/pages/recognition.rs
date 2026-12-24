@@ -50,7 +50,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     }
 }
 
-fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
+pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     let key = ctx.os.fields().whisper_model;
     section(ui, &p, "WHISPER-MODELLE");
@@ -75,17 +75,32 @@ fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
             let help = format!("{} · {} MB", m.note, m.size_mb);
             widgets::row(ui, &p, m.name, &help, |ui| match &job {
                 Some(Job::Running(f)) => {
-                    if ui.button("Abbrechen").clicked() {
-                        if let Some((_, c)) = ctx.ui.downloads.jobs.get(m.id) {
+                    if ui.button("Abbrechen").clicked()
+                        && let Some((_, c)) = ctx.ui.downloads.jobs.get(m.id) {
                             c.store(true, Ordering::Relaxed);
                         }
-                    }
                     ui.add(egui::ProgressBar::new(*f).desired_width(140.0).show_percentage());
                 }
                 _ => {
-                    if installed {
+                    if installed && ctx.ui.confirm_delete == Some(m.id) {
+                        if ui.button("Abbrechen").clicked() {
+                            ctx.ui.confirm_delete = None;
+                        }
+                        if ui.button(RichText::new("Löschen").color(theme::BAD)).clicked() {
+                            ctx.ui.confirm_delete = None;
+                            delete_model(ctx.os, dir.join(m.file));
+                        }
+                        ui.label(RichText::new("Aktives Modell löschen?").color(theme::BAD));
+                    } else if installed {
+                        if ui.button(RichText::new(egui_phosphor::fill::TRASH).color(p.dim)).on_hover_text("Modell löschen").clicked() {
+                            if selected == m.id {
+                                ctx.ui.confirm_delete = Some(m.id);
+                            } else {
+                                delete_model(ctx.os, dir.join(m.file));
+                            }
+                        }
                         if selected == m.id {
-                            ui.label(RichText::new("✓ Aktiv").color(theme::GOOD));
+                            ui.label(RichText::new(format!("{} Aktiv", egui_phosphor::fill::CHECK_CIRCLE)).color(theme::GOOD));
                         } else if ui.button("Verwenden").clicked() {
                             select = Some(m.id);
                         }
@@ -117,4 +132,12 @@ fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
         ctx.store.set_str(key, id);
     }
     widgets::note(ui, &p, &format!("Ordner: {}", dir.display()));
+}
+
+/// Modell löschen: erst die App das Modell entladen lassen (sonst ist die Datei unter Windows gesperrt), dann weg damit.
+fn delete_model(os: crate::platform::Os, file: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        let _ = crate::ipc::request(os, "unload-model", serde_json::json!({}));
+        let _ = std::fs::remove_file(&file);
+    });
 }

@@ -25,6 +25,8 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         widgets::note(ui, &p, "Apple Intelligence läuft auf dem Mac (macOS 26). Ist es nicht verfügbar, gelten die Regeln.");
     }
 
+    try_it(ui, ctx);
+
     section(ui, &p, "REGELN");
     card(ui, &p, |ui| {
         let s = &mut ctx.store;
@@ -37,5 +39,60 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         toggle_row(ui, &p, s, "spokenCommands", true, "Sprachbefehle", "„neue Zeile“, „neuer Absatz“");
         divider(ui, &p);
         toggle_row(ui, &p, s, "spokenPunctuation", false, "Gesprochene Satzzeichen", "„Komma“, „Punkt“, „Fragezeichen“");
+    });
+}
+
+/// „Ausprobieren“: Text durch die echte Bereinigung der App schicken (aktuelle Einstellungen).
+pub fn try_it(ui: &mut Ui, ctx: &mut Ctx) {
+    use crate::net::Job;
+    use egui::RichText;
+    let p = ctx.palette;
+    section(ui, &p, "AUSPROBIEREN");
+    let running = ctx.link.running();
+    let state = ctx.ui.try_result.lock().unwrap().clone();
+    card(ui, &p, |ui| {
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut ctx.ui.try_text)
+                .hint_text("z. B. „äh also ich wollte sagen dass wir uns morgen um drei nein um vier treffen“")
+                .desired_rows(2)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal(|ui| {
+            let busy = matches!(state, Job::Running(_));
+            let ready = running && !busy && !ctx.ui.try_text.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Bereinigen")).clicked() {
+                // Erst speichern, damit die App die eben gewählten Einstellungen nutzt
+                ctx.store.flush();
+                let text = ctx.ui.try_text.clone();
+                let os = ctx.os;
+                crate::net::spawn(ui.ctx(), &ctx.ui.try_result, move || {
+                    let _ = crate::ipc::request(os, "reload-settings", serde_json::json!({}));
+                    crate::ipc::request(os, "try-cleanup", serde_json::json!({ "text": text })).map_err(String::from)
+                });
+            }
+            if busy {
+                ui.add(egui::Spinner::new());
+            }
+            if !running {
+                ui.label(RichText::new("Braucht die laufende App.").small().color(p.dim));
+            }
+        });
+        match &state {
+            Job::Done(v) => {
+                let text = v.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
+                let ai = v.get("usedAi").and_then(serde_json::Value::as_bool) == Some(true);
+                ui.label(RichText::new(if ai { "Ergebnis (mit KI):" } else { "Ergebnis (Regeln):" }).small().color(p.dim));
+                ui.label(RichText::new(text).strong());
+                if let Some(w) = v.get("warning").and_then(serde_json::Value::as_str).filter(|w| !w.is_empty()) {
+                    ui.colored_label(crate::theme::WARN, w);
+                }
+            }
+            Job::Failed(e) => {
+                ui.colored_label(crate::theme::BAD, e);
+            }
+            _ => {}
+        }
+        ui.add_space(8.0);
     });
 }

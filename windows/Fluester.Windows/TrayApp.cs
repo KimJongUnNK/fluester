@@ -23,6 +23,10 @@ sealed class TrayApp : ApplicationContext
     readonly Icon idleIcon, recordingIcon, busyIcon;
     SettingsForm? settingsForm;
     OnboardingForm? onboardingForm;
+    readonly SynchronizationContext ui;
+    readonly SettingsFileWatcher settingsWatcher;
+    readonly UiPipeServer uiChannel;
+    bool lastLaunchAtLogin;
 
     public TrayApp(bool background)
     {
@@ -39,6 +43,14 @@ sealed class TrayApp : ApplicationContext
         controller.Start();
         RefreshIcon();
 
+        // Änderungen der Oberfläche (fluester-ui schreibt settings.json) sofort übernehmen – auf dem UI-Thread
+        ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
+        settingsWatcher = new SettingsFileWatcher(store, a => ui.Post(_ => a(), null), () => controller.Prewarm());
+        lastLaunchAtLogin = store.Current.LaunchAtLogin;
+        store.Changed += SyncAutostart;
+        uiChannel = new UiPipeServer(new WinUiHost(store, secrets, controller, ui));
+        uiChannel.Start();
+
         var s = store.Current;
         if (!s.OnboardingDone) ShowOnboarding();
         // Von Hand gestartet (Startmenü, Doppelklick) → Fenster wie eine App; Autostart bleibt still im Infobereich
@@ -46,6 +58,25 @@ sealed class TrayApp : ApplicationContext
     }
 
     bool closedHintShown;
+
+    /// <summary>„Mit Windows starten“ umgestellt (auch aus der Oberfläche) → Autostart-Eintrag anpassen. Nur bei echter
+    /// Änderung, damit ein im Task-Manager abgeschalteter Autostart nicht bei jedem Speichern zurückkommt.</summary>
+    void SyncAutostart(Settings s)
+    {
+        if (s.LaunchAtLogin == lastLaunchAtLogin) return;
+        lastLaunchAtLogin = s.LaunchAtLogin;
+        if (!s.OnboardingDone) return;
+        try { if (Autostart.IsEnabled != s.LaunchAtLogin) Autostart.Set(s.LaunchAtLogin); }
+        catch (Exception e) { Log.Write("Autostart: " + e.Message); }
+    }
+
+    /// <summary>Einmal pro Start erklären, dass Schließen des Fensters Flüster nicht beendet.</summary>
+    void ClosedHint()
+    {
+        if (closedHintShown) return;
+        closedHintShown = true;
+        tray.ShowBalloonTip(4000, "Flüster läuft weiter", $"{store.Current.HotkeyLabel()} halten, sprechen, loslassen. Fenster und Menü: Symbol hier unten rechts.", ToolTipIcon.None);
+    }
 
     static Icon LoadIcon()
     {
@@ -147,16 +178,15 @@ sealed class TrayApp : ApplicationContext
 
     public void ShowSettings(SettingsPage page)
     {
+        // Neue Oberfläche (fluester-ui.exe); fehlt sie, das eingebaute Fenster
+        if (UiLauncher.Open(page.ToString().ToLowerInvariant(), onboarding: false, () => ui.Post(_ => ClosedHint(), null))) return;
         if (settingsForm == null || settingsForm.IsDisposed)
         {
             settingsForm = new SettingsForm(store, history, secrets, controller);
             settingsForm.FormClosed += (_, _) =>
             {
                 settingsForm = null;
-                // Einmal pro Start erklären, dass Schließen nicht beendet
-                if (closedHintShown) return;
-                closedHintShown = true;
-                tray.ShowBalloonTip(4000, "Flüster läuft weiter", $"{store.Current.HotkeyLabel()} halten, sprechen, loslassen. Fenster und Menü: Symbol hier unten rechts.", ToolTipIcon.None);
+                ClosedHint();
             };
         }
         settingsForm.Show(page);
@@ -167,6 +197,7 @@ sealed class TrayApp : ApplicationContext
 
     public void ShowOnboarding()
     {
+        if (UiLauncher.Open(null, onboarding: true)) return;
         if (onboardingForm == null || onboardingForm.IsDisposed)
         {
             onboardingForm = new OnboardingForm(store, secrets, () => controller.Prewarm());
@@ -178,6 +209,9 @@ sealed class TrayApp : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        uiChannel.Dispose();
+        settingsWatcher.Dispose();
+        UiLauncher.Close();
         tray.Visible = false;
         tray.Dispose();
         controller.Dispose();

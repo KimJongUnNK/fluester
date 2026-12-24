@@ -125,7 +125,7 @@ pub fn test_chat(base: &str, key: &str, model: &str) -> Result<String, String> {
     let resp = req.send(body.to_string().as_bytes()).map_err(net_err)?;
     let text = read(resp)?;
     let v: Value = serde_json::from_str(&text).map_err(|_| "Unerwartete Antwort des Sprachmodells".to_string())?;
-    v.pointer("/choices/0/message/content").and_then(Value::as_str).map(|_| "✓ Verbindung steht".to_string()).ok_or("Unerwartete Antwort des Sprachmodells".into())
+    v.pointer("/choices/0/message/content").and_then(Value::as_str).map(|_| "Verbindung steht".to_string()).ok_or("Unerwartete Antwort des Sprachmodells".into())
 }
 
 /// 16-kHz-WAV mit 1 s Stille.
@@ -166,7 +166,7 @@ pub fn test_transcription(base: &str, key: &str, model: &str) -> Result<String, 
     let req = auth_body(agent(Duration::from_secs(30)).post(&url(base, "/audio/transcriptions")?), base, key)
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
     read(req.send(&body[..]).map_err(net_err)?)?;
-    Ok("✓ Verbindung steht".into())
+    Ok("Verbindung steht".into())
 }
 
 /// Zustand einer Hintergrund-Aufgabe für die Oberfläche.

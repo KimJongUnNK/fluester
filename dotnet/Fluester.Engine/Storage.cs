@@ -84,6 +84,7 @@ public sealed class SettingsStore
     {
         this.file = file ?? Paths.SettingsFile;
         current = Load(this.file);
+        try { lastText = File.Exists(this.file) ? File.ReadAllText(this.file) : null; } catch { lastText = null; }
     }
 
     /// <summary>Datei lesen. Kaputt oder nicht lesbar: Standardwerte, die alte Datei wird vorher gesichert.</summary>
@@ -113,11 +114,36 @@ public sealed class SettingsStore
                 catch (Exception e) { Log.Write("Einstellungen neu lesen: " + e.Message); return; }
                 if (!Settings.TryFromJson(json, out var s)) { Log.Write("Einstellungen neu lesen: kein gültiges JSON – behalte die bisherigen"); return; }
                 current = s;
+                lastText = json;
             }
             snapshot = current.Clone();
         }
         Changed?.Invoke(snapshot);
     }
+
+    /// <summary>Nur neu einlesen, wenn sich der Inhalt der Datei geändert hat (eigene Schreibvorgänge und doppelte
+    /// Benachrichtigungen des Dateisystems lösen so nichts aus). true = übernommen.</summary>
+    public bool ReloadIfChanged()
+    {
+        string? text;
+        try { text = File.Exists(file) ? File.ReadAllText(file) : null; }
+        catch (Exception e) { Log.Write("Einstellungen neu lesen: " + e.Message); return false; }
+        Settings snapshot;
+        lock (gate)
+        {
+            if (text == lastText) return false;
+            if (text == null) current = new Settings();
+            else if (Settings.TryFromJson(text, out var s)) current = s;
+            else { Log.Write("Einstellungen neu lesen: kein gültiges JSON – behalte die bisherigen"); return false; }
+            lastText = text;
+            snapshot = current.Clone();
+        }
+        Changed?.Invoke(snapshot);
+        return true;
+    }
+
+    /// <summary>Zuletzt gelesener bzw. geschriebener Dateiinhalt (für <see cref="ReloadIfChanged"/>).</summary>
+    string? lastText;
 
     public string FilePath => file;
 
@@ -129,15 +155,96 @@ public sealed class SettingsStore
         Settings snapshot;
         lock (gate)
         {
+            // Hat jemand anderes (Oberfläche, Editor) die Datei gerade geändert und das ist noch nicht übernommen:
+            // erst das einlesen, sonst würde diese Änderung die fremde überschreiben
+            try
+            {
+                var onDisk = File.Exists(file) ? File.ReadAllText(file) : null;
+                if (onDisk != null && onDisk != lastText && Settings.TryFromJson(onDisk, out var fresh)) { current = fresh; lastText = onDisk; }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
             var copy = current.Clone();
             change(copy);
             current = copy;
             snapshot = copy.Clone();
             var tmp = file + ".tmp";
-            File.WriteAllText(tmp, current.ToJson());
+            var json = current.ToJson();
+            File.WriteAllText(tmp, json);
             File.Move(tmp, file, overwrite: true);
+            lastText = json;
         }
         Changed?.Invoke(snapshot);
+    }
+}
+
+/// <summary>Beobachtet settings.json und übernimmt Änderungen von außen (Oberfläche fluester-ui, Editor, CLI) sofort.
+/// Dateisystem-Ereignisse plus Abfrage der Änderungszeit alle 1 s als Netz (FileSystemWatcher verpasst auf manchen
+/// Dateisystemen Ereignisse). Mehrere Ereignisse kurz hintereinander werden zu einem Neueinlesen zusammengefasst.</summary>
+public sealed class SettingsFileWatcher : IDisposable
+{
+    readonly SettingsStore store;
+    readonly Action<Action> post;
+    readonly Action? afterReload;
+    readonly FileSystemWatcher? fsw;
+    readonly Timer debounce, poll;
+    DateTime lastWrite;
+    int disposed;
+
+    /// <param name="post">Führt das Neueinlesen auf dem richtigen Thread aus (UI-Thread bzw. Warteschlange des Dienstes).</param>
+    /// <param name="afterReload">Nach einer echten Änderung (z. B. Modell vorladen).</param>
+    public SettingsFileWatcher(SettingsStore store, Action<Action> post, Action? afterReload = null)
+    {
+        this.store = store;
+        this.post = post;
+        this.afterReload = afterReload;
+        debounce = new Timer(_ => Fire(), null, Timeout.Infinite, Timeout.Infinite);
+        lastWrite = WriteTime();
+        poll = new Timer(_ => { var t = WriteTime(); if (t != lastWrite) { lastWrite = t; Schedule(); } }, null, 1000, 1000);
+        var dir = Path.GetDirectoryName(Path.GetFullPath(store.FilePath))!;
+        var name = Path.GetFileName(store.FilePath);
+        try
+        {
+            // Alle Arten zu speichern: direkt (Editor), neu angelegt, oder per Umbenennen (atomares Speichern)
+            fsw = new FileSystemWatcher(dir) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size };
+            void On(string? n) { if (string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) Schedule(); }
+            fsw.Changed += (_, e) => On(e.Name);
+            fsw.Created += (_, e) => On(e.Name);
+            fsw.Renamed += (_, e) => On(e.Name);
+            fsw.EnableRaisingEvents = true;
+        }
+        catch (Exception e) { Log.Write("Einstellungen beobachten: " + e.Message); }
+    }
+
+    DateTime WriteTime()
+    {
+        try { return File.Exists(store.FilePath) ? File.GetLastWriteTimeUtc(store.FilePath) : default; }
+        catch { return default; }
+    }
+
+    void Schedule()
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        try { debounce.Change(150, Timeout.Infinite); } catch (ObjectDisposedException) { }
+    }
+
+    void Fire()
+    {
+        if (Volatile.Read(ref disposed) != 0) return;
+        lastWrite = WriteTime();
+        post(() =>
+        {
+            try { if (store.ReloadIfChanged()) afterReload?.Invoke(); }
+            catch (Exception e) { Log.Write("Einstellungen übernehmen: " + e.Message); }
+        });
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+        fsw?.Dispose();
+        debounce.Dispose();
+        poll.Dispose();
     }
 }
 

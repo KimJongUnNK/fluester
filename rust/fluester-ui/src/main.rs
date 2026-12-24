@@ -5,7 +5,9 @@
 
 mod app;
 mod history;
+mod ipc;
 mod net;
+mod onboarding;
 mod pages;
 mod platform;
 mod providers;
@@ -14,23 +16,31 @@ mod store;
 mod theme;
 mod widgets;
 
-use app::{App, Page};
+use app::{App, Mode, Page};
+
+fn arg_value<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).map(String::as_str)
+}
 
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let page = args
-        .iter()
-        .position(|a| a == "--page")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|p| Page::from_id(p))
-        .unwrap_or(Page::General);
+    // `--onboarding-step N` (1–7): Einrichtung direkt bei Schritt N öffnen – für Bildschirmfotos und Tests
+    let step = arg_value(&args, "--onboarding-step").and_then(|n| n.parse::<usize>().ok()).and_then(|n| onboarding::Step::from_index(n.saturating_sub(1)));
+    let onboarding = args.iter().any(|a| a == "--onboarding") || step.is_some();
 
+    let (title, size, min) = if onboarding {
+        ("Willkommen bei Flüster", [720.0, 560.0], [600.0, 480.0])
+    } else {
+        ("Flüster – Einstellungen", [980.0, 700.0], [760.0, 520.0])
+    };
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Flüster – Einstellungen")
-            .with_inner_size([980.0, 700.0])
-            .with_min_inner_size([760.0, 520.0]),
+        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size(min),
         ..Default::default()
     };
-    eframe::run_native("Flüster", options, Box::new(move |cc| Ok(Box::new(App::new(cc, page)))))
+    let mode = if onboarding {
+        Mode::Onboarding(onboarding::Onboarding::new(step.unwrap_or(onboarding::Step::Welcome)))
+    } else {
+        Mode::Settings(arg_value(&args, "--page").and_then(Page::from_id).unwrap_or(Page::General))
+    };
+    eframe::run_native("Flüster", options, Box::new(move |cc| Ok(Box::new(App::new(cc, mode)))))
 }

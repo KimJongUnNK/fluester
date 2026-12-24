@@ -63,6 +63,10 @@ jobs:
         run: |
           cd dist
           ls -la
+          # Jedes Paket bringt die Einstellungs-Oberfläche mit
+          unzip -l Fluester-macOS.zip | grep -q 'Contents/MacOS/fluester-ui$'
+          unzip -l Fluester-Windows-x64.zip | grep -q ' fluester-ui\.exe$'
+          for a in x64 arm64; do tar -tzf "Fluester-Linux-$a.tar.gz" | grep -qx './fluester-ui'; done
           sha256sum Fluester-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cd ..
@@ -110,6 +114,7 @@ jobs:
           sleep 10
           FLUESTER_REPO="$GITHUB_REPOSITORY" bash scripts/install.sh
           /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" "/Applications/Flüster.app/Contents/Info.plist" | grep -x "${{ needs.version.outputs.version }}"
+          test -x "/Applications/Flüster.app/Contents/MacOS/fluester-ui"
           pkill -x Fluester || true
 
   verify-windows:
@@ -127,6 +132,7 @@ jobs:
           $v = (Get-Item "$env:LOCALAPPDATA\Programs\Fluester\Fluester.exe").VersionInfo.ProductVersion
           Write-Host "Installiert: $v"
           if (-not $v.StartsWith('${{ needs.version.outputs.version }}')) { throw "falsche Version" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Fluester\fluester-ui.exe")) { throw "fluester-ui.exe fehlt" }
 
   verify-linux:
     name: Prüfen – Linux-Download
@@ -138,3 +144,4 @@ jobs:
           sleep 10
           FLUESTER_REPO="$GITHUB_REPOSITORY" FLUESTER_NO_SETUP=1 bash scripts/install.sh
           ~/.local/bin/fluester version | grep "${{ needs.version.outputs.version }}"
+          test -x ~/.local/share/fluester/app/fluester-ui

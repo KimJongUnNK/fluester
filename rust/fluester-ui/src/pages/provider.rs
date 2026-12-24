@@ -36,6 +36,15 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
     let preset = providers::by_id(&pid);
     let mut url = get(&cfg, url_k);
     let mut model = get(&cfg, "model");
+    // Noch nichts gespeichert: Vorlage des Anbieters zeigen (die App nimmt dieselben Standardwerte)
+    if preset.id != "custom" {
+        if url.is_empty() {
+            url = preset.base_url.to_string();
+        }
+        if model.is_empty() {
+            model = if transcription { preset.transcription_model } else { preset.chat_model }.to_string();
+        }
+    }
     let mut changed = false;
 
     let st = if transcription { &mut ctx.ui.speech_editor } else { &mut ctx.ui.chat_editor };
@@ -93,11 +102,10 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
                 save_key = true;
             }
         });
-        if save_key {
-            if let Err(e) = ctx.secrets.set(&pid, &st.key) {
+        if save_key
+            && let Err(e) = ctx.secrets.set(&pid, &st.key) {
                 *st.test.lock().unwrap() = Job::Failed(e);
             }
-        }
         divider(ui, &p);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -139,7 +147,6 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
         }
         ui.add_space(6.0);
     });
-    let _ = preset;
 
     if changed {
         cfg.insert(pid_k.into(), Value::String(pid));

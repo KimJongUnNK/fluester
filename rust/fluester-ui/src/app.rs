@@ -96,19 +96,31 @@ pub struct Ctx {
     pub store: Store,
     pub history: History,
     pub secrets: crate::secrets::Secrets,
+    /// Verbindung zur Diktier-App (Status im Hintergrund)
+    pub link: crate::ipc::Link,
     pub palette: Palette,
     /// Zustand einzelner Seiten (Eingabefelder, die erst beim Hinzufügen gespeichert werden …)
     pub ui: pages::UiState,
 }
 
+/// Was das Fenster zeigt: Einstellungen mit Seitenleiste oder die Einrichtung.
+pub enum Mode {
+    Settings(Page),
+    Onboarding(crate::onboarding::Onboarding),
+}
+
 pub struct App {
-    page: Page,
+    mode: Mode,
     ctx: Ctx,
     dark: Option<bool>,
+    /// Stand von `store.saves`, für den die App schon `reload-settings` bekommen hat
+    told_saves: u64,
+    /// Erstes Bild gezeichnet → Fenster nach vorn (auf dem Mac startet die App uns als nackte Binärdatei)
+    focused: bool,
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, page: Page) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, mode: Mode) -> App {
         let os = Os::current();
         let paths = Paths::for_os(os);
         let mut fonts = egui::FontDefinitions::default();
@@ -118,12 +130,15 @@ impl App {
         let palette = Palette::new(dark);
         theme::apply(&cc.egui_ctx, palette);
         App {
-            page,
+            mode,
+            told_saves: 0,
+            focused: false,
             ctx: Ctx {
                 os,
                 store: Store::open(paths.settings.clone()),
                 history: History::open(paths.history.clone()),
                 secrets: crate::secrets::Secrets::new(os, &paths),
+                link: crate::ipc::Link::start(os, &cc.egui_ctx),
                 paths,
                 palette,
                 ui: pages::UiState::default(),
@@ -133,6 +148,7 @@ impl App {
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
+        let Mode::Settings(current) = &mut self.mode else { return };
         let p = self.ctx.palette;
         ui.add_space(14.0);
         ui.horizontal(|ui| {
@@ -146,7 +162,7 @@ impl App {
                 ui.label(RichText::new(*group).small().strong().color(p.dim));
             });
             for page in pages.iter().copied() {
-                let selected = self.page == page;
+                let selected = *current == page;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                 if selected || resp.hovered() {
                     let fill = if selected { p.selected } else { p.selected.gamma_multiply(0.5) };
@@ -169,7 +185,7 @@ impl App {
                     p.text,
                 );
                 if resp.clicked() {
-                    self.page = page;
+                    *current = page;
                 }
                 resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             }
@@ -194,12 +210,27 @@ impl eframe::App for App {
         // Gesammelte Änderungen und Änderungen der App erkennen, auch ohne Mausbewegung
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.ctx.store.has_pending() { 100 } else { 1000 }));
 
+        if !self.focused {
+            self.focused = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+        // Gespeichert → App sofort neu laden lassen (sie beobachtet die Datei auch selbst)
+        if self.ctx.store.saves != self.told_saves {
+            self.told_saves = self.ctx.store.saves;
+            crate::ipc::fire(self.ctx.os, "reload-settings", serde_json::json!({}));
+        }
+
         let p = self.ctx.palette;
+        if let Mode::Onboarding(o) = &mut self.mode {
+            o.ui(ui, &mut self.ctx);
+            return;
+        }
         egui::Panel::left("seitenleiste")
             .resizable(false)
             .exact_size(220.0)
             .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(10, 6)))
             .show(ui, |ui| self.sidebar(ui));
+        let Mode::Settings(page) = self.mode else { return };
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(32, 22)))
             .show(ui, |ui| {
@@ -207,10 +238,11 @@ impl eframe::App for App {
                     ui.colored_label(theme::WARN, problem);
                 }
                 // Inhalt höchstens 760 breit, nie breiter als das Fenster
-                let w = ui.available_width().min(760.0);
+                // (12 px Platz für die Bildlaufleiste, sonst liegt sie auf dem Kartenrand)
+                let w = (ui.available_width() - 12.0).min(760.0);
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(w);
-                    pages::show(self.page, ui, &mut self.ctx);
+                    pages::show(page, ui, &mut self.ctx);
                     ui.add_space(24.0);
                 });
             });

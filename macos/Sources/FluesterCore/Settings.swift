@@ -164,7 +164,7 @@ public struct WhisperModel: Identifiable, Hashable, Sendable {
     public static func byID(_ id: String) -> WhisperModel { all.first { $0.id == id } ?? all[0] }
 }
 
-/// Alle Einstellungen, als JSON in den UserDefaults.
+/// Alle Einstellungen, als JSON in settings.json (gemeinsam mit der Oberfläche fluester-ui).
 public struct Settings: Codable, Equatable, Sendable {
     // Bedienung
     public var hotkey: HotkeyChoice = .fn

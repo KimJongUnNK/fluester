@@ -26,7 +26,7 @@ function Ok($t) { Write-Host "OK  $t" -ForegroundColor Green }
 function Fail($t) { Write-Host "X   $t" -ForegroundColor Red; throw $t }
 
 function Stop-Fluester {
-    Get-Process -Name 'Fluester' -ErrorAction SilentlyContinue | ForEach-Object {
+    Get-Process -Name 'Fluester', 'fluester-ui' -ErrorAction SilentlyContinue | ForEach-Object {
         try { $_.CloseMainWindow() | Out-Null; if (-not $_.WaitForExit(1500)) { $_.Kill() } } catch { }
     }
     Start-Sleep -Milliseconds 400

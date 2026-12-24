@@ -20,6 +20,8 @@ pub struct Store {
     pending_since: Option<Instant>,
     /// Fehler beim Lesen oder Schreiben, für die Anzeige.
     pub problem: Option<String>,
+    /// Zählt erfolgreiche Speichervorgänge – danach bekommt die App `reload-settings`.
+    pub saves: u64,
 }
 
 /// So lange sammeln, bevor geschrieben wird – sonst schriebe jedes getippte Zeichen die Datei neu.
@@ -27,7 +29,7 @@ const SAVE_DELAY: Duration = Duration::from_millis(350);
 
 impl Store {
     pub fn open(path: PathBuf) -> Store {
-        let mut s = Store { path, doc: Map::new(), seen: None, pending_since: None, problem: None };
+        let mut s = Store { path, doc: Map::new(), seen: None, pending_since: None, problem: None, saves: 0 };
         s.load();
         s
     }
@@ -94,6 +96,7 @@ impl Store {
             Ok(()) => {
                 self.seen = self.modified();
                 self.problem = None;
+                self.saves += 1;
             }
             Err(e) => self.problem = Some(format!("Speichern fehlgeschlagen: {e}")),
         }
@@ -124,6 +127,7 @@ impl Store {
     }
 
     /// Feld eines Unterobjekts, z. B. `cloudChat.model`.
+    #[cfg(test)]
     pub fn nested_str(&self, obj: &str, key: &str, default: &str) -> String {
         self.doc.get(obj).and_then(|o| o.get(key)).and_then(Value::as_str).unwrap_or(default).to_string()
     }
@@ -149,6 +153,7 @@ impl Store {
         self.set(key, Value::from(v));
     }
 
+    #[cfg(test)]
     pub fn set_nested_str(&mut self, obj: &str, key: &str, v: &str) {
         let entry = self.doc.entry(obj.to_string()).or_insert_with(|| Value::Object(Map::new()));
         if !entry.is_object() {

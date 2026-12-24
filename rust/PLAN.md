@@ -55,24 +55,24 @@ Feldnamen und erlaubten Werte – Felder, die die UI nicht kennt, bleiben beim S
 - [x] Bildschirmfotos aller Seiten in der CI (Linux, Xvfb) – wie beim heutigen GTK-Selbsttest
 
 ### Seiten
-- [ ] Allgemein: Status-Karte + Testfeld, Taste (feste Wahl + eigene Taste aufnehmen), Doppeltipp, Command Mode,
+- [x] Allgemein: Status-Karte + Testfeld, Taste (feste Wahl + eigene Taste aufnehmen), Doppeltipp, Command Mode,
       Fn-Hinweis (Mac), Einfügen-Methode, Leerzeichen, Tastenkürzel zum Einfügen (Linux), Mikrofon-Auswahl,
       Pegel-Test, offen halten, Bluetooth meiden (Mac), Töne, Leiste im Ruhezustand, Verlauf an/aus, Autostart,
       Benachrichtigungen (Linux)
-- [~] Erkennung: Engine (Apple nur Mac · Whisper lokal · Cloud), Sprache, Whisper-Modelle (Liste, Download mit
+- [x] Erkennung: Engine (Apple nur Mac · Whisper lokal · Cloud), Sprache, Whisper-Modelle (Liste, Download mit
       Fortschritt, Abbrechen, Löschen, Auswahl), GPU (Windows), Anbieter-Editor (Anbieter, Adresse, Modell +
       Vorschläge + „Modelle laden“, Schlüssel, Verbindungstest)
-- [~] KI-Bereinigung: Regeln/Apple Intelligence (Mac)/Sprachmodell, Anbieter-Editor, Regel-Schalter, Ausprobieren
+- [x] KI-Bereinigung: Regeln/Apple Intelligence (Mac)/Sprachmodell, Anbieter-Editor, Regel-Schalter, Ausprobieren
 - [x] Stile: Kategorien (Nachrichten, E-Mail, Arbeit, Code, Sonstiges) × Stil, App-Zuordnungen
 - [x] Wörterbuch: Liste, hinzufügen, „klingt wie“, löschen
 - [x] Textbausteine: Liste, hinzufügen, bearbeiten, löschen
-- [~] Verlauf: Statistik (Wörter, heute, WPM, gesparte Zeit), Liste, Suche, kopieren, löschen, alles löschen – fehlt: erneut einfügen (braucht Kanal zur App)
-- [ ] Berechtigungen: Mac (Mikrofon, Bedienungshilfen, Spracherkennung, Taste aktiv), Linux (Gruppe input,
+- [~] Verlauf: Statistik (Wörter, heute, WPM, gesparte Zeit), Liste, Suche, kopieren, löschen, alles löschen – „erneut einfügen“ gibt es nicht (kein Befehl in IPC.md; Kopieren deckt es ab)
+- [x] Berechtigungen: Mac (Mikrofon, Bedienungshilfen, Spracherkennung, Taste aktiv), Linux (Gruppe input,
       uinput, Werkzeuge), Windows (Mikrofon-Datenschutz)
-- [ ] Über: Version, Links, Update suchen + installieren
+- [x] Über: Version, Links, Update suchen + installieren
 
 ### Willkommensfenster (Einrichtung)
-- [ ] Freigaben (Mac), Taste, Mikrofon mit Pegel, Erkennung (+ Modell laden), Ausprobieren, Fertig
+- [x] Freigaben (Mac), Taste, Mikrofon mit Pegel, Erkennung (+ Modell laden), Ausprobieren, Fertig
 
 ### Einbindung und Auslieferung
 - [ ] macOS: Einstellungen nach Datei umziehen (Migration aus UserDefaults), Datei beobachten, Socket, UI-Binärdatei
@@ -94,3 +94,9 @@ Feldnamen und erlaubten Werte – Felder, die die UI nicht kennt, bleiben beim S
   zugreift → besser über den Kanal zur Swift-App lesen/schreiben). 16 Tests.
 - Vorher geplant: Erkennung (Modelle laden mit Fortschritt, Anbieter-Editor mit HTTP), KI-Bereinigung, Stile,
   Schlüsselspeicher (Keychain/DPAPI/Datei), Mikrofonliste (cpal), Kanal zur App, Willkommensfenster.
+- 2026-12-24 (3): Kanal zur App (src/ipc.rs, Protokoll IPC.md: Unix-Socket/Named Pipe, Zeitlimits, Status alle
+  1,5 s im Hintergrund, `reload-settings` nach jedem Speichern). Schlüssel zuerst über die App (Mac-Rückfall
+  `security`, Konto `key.<anbieter>`). Allgemein mit Live-Status, Mikrofonliste + Pegeltest, Taste aufnehmen;
+  Ausprobieren (KI-Bereinigung), Modell löschen, Berechtigungen (live, 2 s), Über mit Update, Einrichtung
+  `--onboarding` (7 Schritte, `--onboarding-step N` zum Testen). 22 Tests, clippy sauber. Bildschirmfotos aller
+  Seiten und Schritte mit Test-Server (mac/windows/linux) geprüft.

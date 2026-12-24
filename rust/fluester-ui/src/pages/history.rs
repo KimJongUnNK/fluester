@@ -91,7 +91,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
                     if ui.small_button("Löschen").clicked() {
                         delete = Some(item.id.clone());
                     }
-                    let label = if copied.as_deref() == Some(item.id.as_str()) { "✓ Kopiert" } else { "Kopieren" };
+                    let label = if copied.as_deref() == Some(item.id.as_str()) { "Kopiert" } else { "Kopieren" };
                     if ui.small_button(label).clicked() {
                         ui.ctx().copy_text(item.text.clone());
                         ctx.ui.copied = Some((item.id.clone(), std::time::Instant::now()));

@@ -44,7 +44,8 @@ impl Item {
         }
     }
 
-    /// Tag „JJJJ-MM-TT“ für die Statistik.
+    /// Tag „JJJJ-MM-TT“ (wie gespeichert).
+    #[cfg(test)]
     pub fn day(&self) -> &str {
         self.date.get(..10).unwrap_or("")
     }
