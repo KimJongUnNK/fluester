@@ -82,27 +82,37 @@ impl Onboarding {
 
     pub fn ui(&mut self, ui: &mut Ui, ctx: &mut Ctx) {
         let p = ctx.palette;
-        // Kopf: Fortschrittspunkte
-        egui::Panel::top("kopf").frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(28, 16))).show(ui, |ui| {
+        // Kopf: dezente Fortschrittsleiste aus Segmenten, rechts „Schritt n von 7“
+        egui::Panel::top("kopf").show_separator_line(false).frame(Frame::new().fill(p.window).inner_margin(Margin { left: 28, right: 28, top: 18, bottom: 6 })).show(ui, |ui| {
             ui.horizontal(|ui| {
-                for s in Step::ALL {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(if s == self.step { 22.0 } else { 8.0 }, 8.0), egui::Sense::hover());
-                    let c = if s.index() <= self.step.index() { theme::ACCENT } else { p.border };
-                    ui.painter().rect_filled(r, CornerRadius::same(4), c);
-                }
-                ui.add_space(8.0);
-                ui.label(RichText::new(format!("Schritt {} von {} · {}", self.step.index() + 1, Step::ALL.len(), self.step.title())).small().color(p.dim));
+                ui.label(RichText::new(self.step.title()).small().color(p.dim));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(format!("{} / {}", self.step.index() + 1, Step::ALL.len())).small().color(p.dim));
+                });
             });
+            ui.add_space(6.0);
+            let n = Step::ALL.len() as f32;
+            let gap = 4.0;
+            let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 3.0), egui::Sense::hover());
+            let seg = (bar.width() - gap * (n - 1.0)) / n;
+            for s in Step::ALL {
+                let x = bar.left() + s.index() as f32 * (seg + gap);
+                let r = egui::Rect::from_min_size(egui::pos2(x, bar.top()), Vec2::new(seg, 3.0));
+                let c = if s.index() <= self.step.index() { theme::ACCENT } else { p.border };
+                ui.painter().rect_filled(r, CornerRadius::same(2), c);
+            }
         });
         // Fuß: Zurück / Weiter
         let mut go: Option<Step> = None;
         let mut close = false;
-        egui::Panel::bottom("fuss").frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(28, 14))).show(ui, |ui| {
+        egui::Panel::bottom("fuss").show_separator_line(false).frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(28, 16))).show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Zurück: Text-Knopf ohne Rahmen
                 if let Some(prev) = self.step.prev()
-                    && ui.button("Zurück").clicked() {
-                        go = Some(prev);
-                    }
+                    && ui.add(egui::Button::new(RichText::new(format!("{}  Zurück", egui_phosphor::fill::CARET_LEFT)).color(p.text)).frame(false)).clicked()
+                {
+                    go = Some(prev);
+                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.step.is_last() {
                         if widgets::primary(ui, "Los geht's").clicked() {
@@ -113,8 +123,11 @@ impl Onboarding {
                         if widgets::primary(ui, label).clicked() {
                             go = self.step.next();
                         }
-                        if self.step != Step::Welcome && ui.button(RichText::new("Überspringen").color(p.dim)).clicked() {
-                            go = self.step.next();
+                        if self.step != Step::Welcome {
+                            ui.add_space(6.0);
+                            if ui.add(egui::Button::new(RichText::new("Überspringen").color(p.dim)).frame(false)).clicked() {
+                                go = self.step.next();
+                            }
                         }
                     }
                 });
@@ -142,31 +155,33 @@ impl Onboarding {
         let os = ctx.os;
         let running = ctx.link.running();
         match self.step {
-            Step::Welcome => {
-                ui.add_space(24.0);
-                ui.label(RichText::new("Willkommen bei Flüster").size(30.0).bold());
-                ui.label(RichText::new("Diktieren in jeder App – schneller als Tippen.").size(16.0).color(p.dim));
+            Step::Welcome => centered(ui, "welcome", |ui| {
+                mark(ui, egui_phosphor::fill::WAVEFORM, theme::ACCENT);
                 ui.add_space(18.0);
-                use egui_phosphor::fill as i;
+                ui.label(RichText::new("Willkommen bei Flüster").size(30.0).bold());
+                ui.add_space(2.0);
+                ui.label(RichText::new("Diktieren in jeder App – schneller als Tippen.").size(16.0).color(p.dim));
+                ui.add_space(26.0);
+                use egui_phosphor::regular as i;
                 for (icon, title, text) in [
                     (i::KEYBOARD, "Taste halten", "Eine Taste gedrückt halten, sprechen, loslassen."),
                     (i::SPARKLE, "Sauberer Text", "Füllwörter raus, Satzzeichen rein – auf Wunsch mit KI."),
-                    (i::LOCK, "Deine Daten", "Lokal auf deinem Gerät oder bei dem Anbieter, den du wählst."),
+                    (i::SHIELD_CHECK, "Deine Daten", "Lokal auf deinem Gerät oder bei dem Anbieter, den du wählst."),
                 ] {
-                    ui.horizontal(|ui| {
-                        Frame::new().fill(p.selected).corner_radius(CornerRadius::same(10)).inner_margin(Margin::same(8)).show(ui, |ui| {
-                            ui.label(RichText::new(icon).size(20.0).color(theme::ACCENT));
-                        });
+                    ui.horizontal_top(|ui| {
+                        ui.label(RichText::new(icon).family(egui::FontFamily::Name("phosphor-regular".into())).size(20.0).color(p.dim));
+                        ui.add_space(6.0);
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(RichText::new(title).bold());
                             ui.label(RichText::new(text).color(p.dim));
                         });
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 widgets::note(ui, &p, "Dauert etwa eine Minute. Alles lässt sich später in den Einstellungen ändern.");
-            }
+            }),
             Step::Permissions => {
                 widgets::header(ui, &p, "Berechtigungen", match os {
                     Os::Mac => "macOS fragt einmal nach – danach nie wieder, auch nicht nach Updates.",
@@ -198,7 +213,7 @@ impl Onboarding {
                 match ctx.store.str("engine", os.engines()[0].value).as_str() {
                     "whisperLocal" => recognition::whisper(ui, ctx),
                     "cloud" => {
-                        widgets::section(ui, &p, "ANBIETER");
+                        widgets::section(ui, &p, "Anbieter");
                         provider::show(ui, ctx, "cloudTranscription", true);
                         widgets::note(ui, &p, "Groq hat ein Gratis-Kontingent – Schlüssel holen, einfügen, fertig.");
                     }
@@ -212,8 +227,9 @@ impl Onboarding {
                     cleanup::try_it(ui, ctx);
                 }
             }
-            Step::Done => {
-                ui.add_space(24.0);
+            Step::Done => centered(ui, "done", |ui| {
+                mark(ui, egui_phosphor::fill::CHECK, theme::GOOD);
+                ui.add_space(18.0);
                 ui.label(RichText::new("Fertig!").size(30.0).bold());
                 let place = match os {
                     Os::Mac => "Flüster wartet in der Menüleiste.",
@@ -237,13 +253,42 @@ impl Onboarding {
                         ui.label(engine);
                     });
                 });
-            }
+            }),
         }
         if !running && self.step != Step::Welcome && self.step != Step::Done {
             ui.add_space(6.0);
-            ui.colored_label(theme::WARN, "Flüster läuft gerade nicht – Einstellungen werden trotzdem gespeichert.");
+            crate::widgets::callout(ui, &ctx.palette, crate::widgets::Callout::Warn, "Flüster läuft gerade nicht – Einstellungen werden trotzdem gespeichert.");
         }
     }
+}
+
+/// Inhalt senkrecht mittig: Höhe aus dem letzten Bild merken und oben entsprechend Luft lassen.
+fn centered(ui: &mut Ui, key: &str, add: impl FnOnce(&mut Ui)) {
+    let id = ui.scope_id().with(("onboarding-hoehe", key));
+    let last: f32 = ui.ctx().data(|d| d.get_temp(id)).unwrap_or(0.0);
+    let avail = ui.available_height();
+    let top = ((avail - last) / 2.0 - 12.0).max(8.0);
+    ui.add_space(top);
+    let start = ui.cursor().top();
+    add(ui);
+    let h = ui.cursor().top() - start;
+    if (h - last).abs() > 1.0 {
+        ui.ctx().data_mut(|d| d.insert_temp(id, h));
+        ui.ctx().request_repaint();
+    }
+}
+
+/// Großes Zeichen: abgerundetes Quadrat in Farbe, weißes Symbol.
+fn mark(ui: &mut Ui, icon: &str, color: egui::Color32) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
+    ui.painter().rect_filled(r, CornerRadius::same(15), color);
+    ui.painter().text(
+        r.center(),
+        egui::Align2::CENTER_CENTER,
+        icon,
+        egui::FontId::new(30.0, egui::FontFamily::Name("phosphor".into())),
+        egui::Color32::WHITE,
+    );
 }
 
 #[cfg(test)]

@@ -80,11 +80,11 @@ impl Palette {
                 dark,
                 window: Color32::from_rgb(28, 28, 32),
                 sidebar: Color32::from_rgb(22, 22, 26),
-                card: Color32::from_rgb(38, 38, 44),
-                border: Color32::from_rgb(54, 54, 62),
+                card: Color32::from_rgb(36, 36, 41),
+                border: Color32::from_rgb(48, 48, 55),
                 text: Color32::from_rgb(238, 238, 242),
-                dim: Color32::from_rgb(150, 150, 160),
-                selected: Color32::from_rgba_unmultiplied(124, 92, 255, 60),
+                dim: Color32::from_rgb(156, 156, 166),
+                selected: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
                 field: Color32::from_rgb(30, 30, 36),
             }
         } else {
@@ -93,13 +93,22 @@ impl Palette {
                 window: Color32::from_rgb(245, 245, 248),
                 sidebar: Color32::from_rgb(236, 236, 241),
                 card: Color32::WHITE,
-                border: Color32::from_rgb(222, 222, 230),
+                border: Color32::from_rgb(228, 228, 234),
                 text: Color32::from_rgb(24, 24, 28),
-                dim: Color32::from_rgb(110, 110, 120),
-                selected: Color32::from_rgba_unmultiplied(124, 92, 255, 40),
+                dim: Color32::from_rgb(104, 104, 114),
+                selected: Color32::from_rgba_unmultiplied(0, 0, 0, 13),
                 field: Color32::from_rgb(250, 250, 252),
             }
         }
+    }
+}
+
+/// Familie für Überschriften: halbfett, wenn geladen.
+pub fn heading_family() -> FontFamily {
+    if SEMIBOLD_ON.load(std::sync::atomic::Ordering::Relaxed) {
+        FontFamily::Name(crate::native::SEMIBOLD.into())
+    } else {
+        FontFamily::Proportional
     }
 }
 
@@ -110,10 +119,10 @@ pub fn apply(ctx: &egui::Context, p: Palette) {
     v.extreme_bg_color = p.field;
     v.faint_bg_color = p.sidebar;
     v.override_text_color = Some(p.text);
-    v.selection.bg_fill = ACCENT;
-    v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+    v.selection.bg_fill = Color32::from_rgba_unmultiplied(124, 92, 255, if p.dark { 120 } else { 70 });
+    v.selection.stroke = Stroke::new(1.0, p.text);
     v.hyperlink_color = ACCENT;
-    let r = CornerRadius::same(8);
+    let r = CornerRadius::same(7);
     for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
         w.corner_radius = r;
     }
@@ -121,21 +130,31 @@ pub fn apply(ctx: &egui::Context, p: Palette) {
     v.widgets.inactive.bg_fill = p.field;
     v.widgets.inactive.weak_bg_fill = p.field;
     v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-    v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
-    v.widgets.active.bg_fill = ACCENT;
+    // Violett nur für Auswahl, Primäraktion, Schalter und Links – Hover/Druck bleiben neutral
+    let hover = if p.dark { Color32::from_rgb(52, 52, 60) } else { Color32::from_rgb(238, 238, 243) };
+    let hover_stroke = if p.dark { Color32::from_rgb(74, 74, 84) } else { Color32::from_rgb(200, 200, 210) };
+    v.widgets.hovered.bg_fill = hover;
+    v.widgets.hovered.weak_bg_fill = hover;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0, hover_stroke);
+    v.widgets.active.bg_fill = hover;
+    v.widgets.active.weak_bg_fill = hover;
+    v.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT);
+    v.widgets.open.weak_bg_fill = hover;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, hover_stroke);
     v.window_corner_radius = CornerRadius::same(12);
     ctx.set_visuals(v);
 
     ctx.all_styles_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 8.0);
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
+        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+        s.spacing.combo_height = 320.0;
         s.spacing.interact_size.y = 30.0;
         s.spacing.window_margin = Margin::same(16);
         s.text_styles = [
-            (TextStyle::Heading, FontId::new(24.0, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(28.0, heading_family())),
             (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
             (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
-            (TextStyle::Small, FontId::new(12.0, FontFamily::Proportional)),
+            (TextStyle::Small, FontId::new(12.5, FontFamily::Proportional)),
             (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
         ]
         .into();

@@ -13,7 +13,8 @@ final class FlowBarModel: ObservableObject {
     }
 
     @Published var phase: Phase = .idle
-    @Published var levels: [Float] = Array(repeating: 0, count: 30)
+    /// Höhen der Pegelbalken in Punkt – 60-mal pro Sekunde aus dem Pegelverlauf berechnet (siehe `step`)
+    @Published var bars: [CGFloat] = Array(repeating: CGFloat(FlowBarModel.minHeight), count: FlowBarModel.barCount)
     @Published var seconds: Int = 0
     /// Name der Diktat-Taste für die Hinweise („Fn“, „⌥ rechts“, eigene Taste …)
     @Published var keyName = "Fn"
@@ -25,16 +26,105 @@ final class FlowBarModel: ObservableObject {
     /// ✕ auf der Leiste: Aufnahme bzw. Verarbeitung verwerfen.
     var onCancel: (() -> Void)?
 
+    nonisolated static let barCount = 20
+    nonisolated static let minHeight: Double = 3
+    nonisolated static let maxHeight: Double = 24
+
+    /// Pegelverlauf (älteste … neueste), schon an das Mikrofon angepasst
+    private var history: [Float] = Array(repeating: 0, count: 30)
+    /// Angezeigte Werte 0…1 je Balken – gleiten weich zum Ziel, nichts springt
+    private var shown: [Float] = Array(repeating: 0, count: FlowBarModel.barCount)
+    private var meter = BarLevelMeter()
+    private var ticker: Timer?
+    private var lastFrame: TimeInterval = 0
+
     func push(_ level: Float) {
-        var l = levels
-        l.removeFirst()
-        // etwas glätten, damit es nicht flackert
-        let prev = l.last ?? 0
-        l.append(max(level, prev * 0.6))
-        levels = l
+        history.removeFirst()
+        history.append(meter.next(level))
     }
 
-    func resetLevels() { levels = Array(repeating: 0, count: 30) }
+    func resetLevels() {
+        history = Array(repeating: 0, count: history.count)
+        shown = Array(repeating: 0, count: Self.barCount)
+        meter.reset()
+        bars = Array(repeating: CGFloat(Self.minHeight), count: Self.barCount)
+    }
+
+    /// Wellenform mit ~60 Bildern/s animieren (nur beim Zuhören).
+    func startAnimating() {
+        guard ticker == nil else { return }
+        lastFrame = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.step() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        ticker = timer
+    }
+
+    func stopAnimating() {
+        ticker?.invalidate()
+        ticker = nil
+    }
+
+    /// Ein Bild: der neueste Pegel in der Mitte, ältere wandern symmetrisch nach außen; Mitte höher gewichtet;
+    /// in der Stille eine ruhig atmende Linie.
+    private func step() {
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = min(0.1, max(0, now - lastFrame))
+        lastFrame = now
+        let k = Float(1 - exp(-dt * 16))
+        let n = Self.barCount
+        let mid = Double(n - 1) / 2
+        let last = history.count - 1
+        var out: [CGFloat] = []
+        out.reserveCapacity(n)
+        for i in 0..<n {
+            let age = min(Int(abs(Double(i) - mid)), last)
+            let a = history[last - age]
+            let b = history[last - min(age + 1, last)]
+            let target = min(1, max(0, 0.65 * a + 0.35 * b))
+            shown[i] += (target - shown[i]) * k
+            let d = abs(Double(i) - mid) / mid
+            let envelope = 0.45 + 0.55 * cos(d * Double.pi / 2)
+            let v = Double(min(1, max(0, shown[i])))
+            let breath = 1.2 * (0.5 + 0.5 * sin(now * 2.4 - d * 3)) * (1 - v)
+            out.append(CGFloat(Self.minHeight + breath + v * envelope * (Self.maxHeight - Self.minHeight)))
+        }
+        bars = out
+    }
+}
+
+/// Macht aus dem Mikrofonpegel (0…1, logarithmisch) eine gut sichtbare Wellenform – wie `LevelMeter` in
+/// Fluester.Core (Windows/Linux): passt sich an leise und laute Mikrofone an (Grundrauschen und Spitze werden laufend
+/// geschätzt), damit normale Sprache die Leiste füllt und Stille flach bleibt.
+struct BarLevelMeter {
+    private var floor: Float = -1
+    private var peak: Float = 0
+    private var shown: Float = 0
+
+    mutating func reset() {
+        floor = -1
+        peak = 0
+        shown = 0
+    }
+
+    mutating func next(_ input: Float) -> Float {
+        let raw = min(1, max(0, input))
+        if floor < 0 {
+            floor = raw
+            peak = raw + 0.3
+        }
+        // Grundrauschen: fällt sofort, steigt langsam
+        floor = raw < floor ? raw : floor + 0.0015
+        // Spitze: steigt sofort, fällt langsam; mindestens 0,22 über dem Rauschen
+        peak = raw > peak ? raw : peak - 0.003
+        peak = max(peak, floor + 0.22)
+        var v = min(1, max(0, (raw - floor - 0.04) / (peak - floor - 0.04)))
+        v = pow(v, 0.75)
+        // Schnell hoch, etwas weicher runter
+        shown = v > shown ? v : shown * 0.55 + v * 0.45
+        return shown
+    }
 }
 
 /// Farben der Leiste – Violett aus dem App-Symbol, Rot für „nimmt auf“.
@@ -57,7 +147,7 @@ struct FlowBarView: View {
             content
             buttons
         }
-        .font(.system(size: 13, weight: .medium, design: .rounded))
+        .font(.system(size: 13, weight: .medium))
         .padding(.leading, 14)
         .padding(.trailing, hasButtons ? 6 : 14)
         .frame(height: 40)
@@ -65,9 +155,7 @@ struct FlowBarView: View {
             ZStack {
                 Capsule(style: .continuous).fill(.ultraThinMaterial)
                 Capsule(style: .continuous).fill(Color.black.opacity(0.72))
-                Capsule(style: .continuous)
-                    .strokeBorder(LinearGradient(colors: [Color.white.opacity(0.22), Color.white.opacity(0.05)],
-                                                 startPoint: .top, endPoint: .bottom), lineWidth: 0.75)
+                Capsule(style: .continuous).strokeBorder(Color.white.opacity(0.10), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
         )
@@ -96,14 +184,9 @@ struct FlowBarView: View {
         switch model.phase {
         case .idle:
             Image(systemName: "waveform").font(.system(size: 12, weight: .semibold)).foregroundStyle(BarStyle.dim)
-        case .listening(let handsFree, let command):
-            if command {
-                Image(systemName: "sparkles").font(.system(size: 12, weight: .semibold)).foregroundStyle(BarStyle.accentLight)
-            } else if handsFree {
-                Image(systemName: "lock.fill").font(.system(size: 11, weight: .semibold)).foregroundStyle(BarStyle.text)
-            } else {
-                RecordDot(active: !model.micWarming)
-            }
+        case .listening(_, let command):
+            // Einzige Akzentfarbe der Leiste: rot = nimmt auf, violett = Command Mode
+            RecordDot(active: !model.micWarming, color: command ? BarStyle.accentLight : BarStyle.record)
         case .processing(let command):
             ProcessingDots(tint: command ? BarStyle.accentLight : BarStyle.text)
         case .done:
@@ -135,12 +218,16 @@ struct FlowBarView: View {
         case .listening where model.micWarming:
             Text("Mikro startet …").foregroundStyle(BarStyle.dim)
         case .listening(let handsFree, let command):
-            HStack(spacing: 10) {
-                Waveform(levels: model.levels, tint: command ? BarStyle.accentLight : .white)
-                Text(label(handsFree: handsFree, command: command))
-                    .foregroundStyle(BarStyle.dim)
-                    .monospacedDigit()
-                    .help(handsFree ? "\(model.keyName) tippen beendet" : "")
+            HStack(spacing: 12) {
+                Waveform(heights: model.bars, tint: command ? BarStyle.accentLight : .white)
+                HStack(spacing: 4) {
+                    if handsFree {
+                        Image(systemName: "lock.fill").font(.system(size: 9, weight: .semibold))
+                    }
+                    Text(label(command: command)).monospacedDigit()
+                }
+                .foregroundStyle(BarStyle.dim)
+                .help(handsFree ? "Freihändig – \(model.keyName) tippen beendet" : "")
             }
         case .processing(let command):
             Text(command ? "Führt aus …" : "Schreibt …").foregroundStyle(BarStyle.text)
@@ -151,25 +238,24 @@ struct FlowBarView: View {
         }
     }
 
-    private func label(handsFree: Bool, command: Bool) -> String {
+    private func label(command: Bool) -> String {
         let t = String(format: "%d:%02d", model.seconds / 60, model.seconds % 60)
-        if command { return "Befehl · \(t)" }
-        if handsFree { return "Freihändig · \(t)" }
-        return t
+        return command ? "Befehl · \(t)" : t
     }
 }
 
-/// Roter Aufnahme-Punkt, der sanft pulsiert, sobald das Mikrofon wirklich hört.
+/// Aufnahme-Punkt (rot, im Command Mode violett), der sanft pulsiert, sobald das Mikrofon wirklich hört.
 struct RecordDot: View {
     let active: Bool
+    var color: Color = BarStyle.record
     @State private var pulse = false
 
     var body: some View {
         ZStack {
-            Circle().fill(BarStyle.record.opacity(active ? 0.35 : 0)).frame(width: 14, height: 14)
-                .scaleEffect(pulse ? 1.0 : 0.55)
+            Circle().fill(color.opacity(active ? 0.28 : 0)).frame(width: 18, height: 18)
+                .scaleEffect(pulse ? 1.0 : 0.45)
                 .opacity(pulse ? 0 : 1)
-            Circle().fill(active ? BarStyle.record : BarStyle.dim).frame(width: 8, height: 8)
+            Circle().fill(active ? color : BarStyle.dim).frame(width: 8, height: 8)
         }
         .onAppear {
             withAnimation(.easeOut(duration: 1.1).repeatForever(autoreverses: false)) { pulse = true }
@@ -208,11 +294,11 @@ struct BarButton: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: prominent ? 9 : 10, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 28, height: 28)
-                .background(Circle().fill(prominent ? AnyShapeStyle(BarStyle.record.opacity(hover ? 1 : 0.85))
-                                                    : AnyShapeStyle(Color.white.opacity(hover ? 0.24 : 0.12))))
+                .font(.system(size: prominent ? 8 : 9, weight: .bold))
+                .foregroundStyle(Color.white.opacity(prominent ? 0.95 : 0.85))
+                .frame(width: 26, height: 26)
+                // Dezent: weiß 12 %, unter der Maus heller – nicht knallrot
+                .background(Circle().fill(Color.white.opacity(hover ? 0.22 : 0.12)))
                 .contentShape(Circle())
                 .scaleEffect(hover ? 1.06 : 1)
                 .animation(.easeOut(duration: 0.12), value: hover)
@@ -223,22 +309,20 @@ struct BarButton: View {
     }
 }
 
-/// Live-Wellenform aus den letzten Pegeln: symmetrische, abgerundete Balken, die zur Mitte hin wachsen.
+/// Live-Wellenform: breite, runde Balken (Höhen berechnet `FlowBarModel.step`, 60-mal pro Sekunde).
 struct Waveform: View {
-    let levels: [Float]
+    let heights: [CGFloat]
     var tint: Color = .white
 
     var body: some View {
-        HStack(alignment: .center, spacing: 2) {
-            ForEach(Array(levels.suffix(24).enumerated()), id: \.offset) { _, l in
-                let v = CGFloat(min(1, max(0, l)))
-                Capsule()
-                    .fill(tint.opacity(0.45 + Double(v) * 0.55))
-                    .frame(width: 2.5, height: 3 + pow(v, 0.8) * 19)
+        HStack(alignment: .center, spacing: 2.5) {
+            ForEach(heights.indices, id: \.self) { i in
+                Capsule(style: .continuous)
+                    .fill(tint.opacity(0.9))
+                    .frame(width: 3, height: heights[i])
             }
         }
-        .frame(height: 22)
-        .animation(.easeOut(duration: 0.09), value: levels)
+        .frame(height: CGFloat(FlowBarModel.maxHeight))
     }
 }
 
@@ -281,6 +365,7 @@ final class FlowBarController {
         model.phase = phase
         // Pegel nur bei einer neuen Aufnahme leeren, nicht beim Wechsel auf freihändig oder Command Mode
         if case .listening = phase, !wasListening { model.resetLevels() }
+        if case .listening = phase { model.startAnimating() } else { model.stopAnimating() }
         switch phase {
         case .listening, .processing: panel.ignoresMouseEvents = false
         default: panel.ignoresMouseEvents = true
@@ -290,6 +375,7 @@ final class FlowBarController {
             let work = DispatchWorkItem { [weak self] in
                 MainActor.assumeIsolated {
                     guard let self = self else { return }
+                    self.model.stopAnimating()
                     self.model.phase = .idle
                     self.panel.ignoresMouseEvents = true
                     if !self.showWhenIdle { self.hide() }
@@ -302,6 +388,7 @@ final class FlowBarController {
 
     func idle() {
         hideWork?.cancel()
+        model.stopAnimating()
         model.phase = .idle
         panel.ignoresMouseEvents = true
         if showWhenIdle { show() } else { hide() }

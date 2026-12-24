@@ -3,14 +3,14 @@
 
 use crate::app::Ctx;
 use crate::widgets::{self, card, divider, section};
-use egui::{RichText, Ui};
+use egui::Ui;
 use serde_json::{Value, json};
 
 pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     widgets::header(ui, &p, "Wörterbuch", "Namen und Begriffe, die Flüster genau so schreiben soll.");
 
-    section(ui, &p, "NEUER EINTRAG");
+    section(ui, &p, "Neuer Eintrag");
     card(ui, &p, |ui| {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -33,7 +33,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     });
 
     let list = ctx.store.list("dictionary");
-    section(ui, &p, &format!("EINTRÄGE ({})", list.len()));
+    section(ui, &p, &format!("Einträge ({})", list.len()));
     if list.is_empty() {
         widgets::note(ui, &p, "Noch leer. Tipp: deinen Namen, Firmennamen und Fachbegriffe eintragen.");
         return;
@@ -47,7 +47,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
             let term = e.get("term").and_then(Value::as_str).unwrap_or("");
             let sounds: Vec<&str> = e.get("soundsLike").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
             widgets::row(ui, &p, term, &if sounds.is_empty() { String::new() } else { format!("klingt wie: {}", sounds.join(", ")) }, |ui| {
-                if ui.button(RichText::new("Entfernen").color(p.dim)).clicked() {
+                if widgets::ghost(ui, &p, egui_phosphor::regular::TRASH, "Entfernen").clicked() {
                     remove = Some(i);
                 }
             });

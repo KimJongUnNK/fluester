@@ -12,7 +12,8 @@ Neue Einstellungen und neue Einrichtung – auf allen Systemen dieselbe, schnell
 - **KI-Anbieter:** „Modelle laden“ holt die Liste direkt vom Anbieter, „Verbindung testen“ prüft Schlüssel und Modell. Whisper-Modelle mit Fortschritt laden, abbrechen und löschen.
 - **Mac:** Einstellungen liegen jetzt in `settings.json` (werden beim ersten Start automatisch übernommen).
 - **Windows-Optik:** Segoe-UI-Schrift, Titelleiste in Fensterfarbe, runde Ecken, Windows-11-Grautöne, Akzentstrich an der gewählten Seite. Tray-Menü im Windows-11-Stil (hell und dunkel, runde Ecken, Statuszeile als Überschrift).
-- **Leiste zeigt echte Ausschläge (Windows, Linux):** Die Wellenform passt sich dem Mikrofon an – leise Mikrofone füllen die Leiste beim Sprechen, Stille bleibt flach. Vorher blieben die Balken bei vielen Mikrofonen fast unbewegte Punkte.
+- **Neue Aufnahme-Leiste (alle Systeme):** Echte Sprachausschläge statt wandernder Punkte – die Wellenform passt sich dem Mikrofon an, leise Mikrofone füllen die Leiste, Stille bleibt eine ruhige Linie. Breitere, weich animierte Balken von der Mitte aus, Zeit immer sichtbar (freihändig mit Schloss), dezente Stopp-/✕-Knöpfe, Glas-Pille mit feinem Rand.
+- **Design:** Inter-Schrift (Windows: Segoe UI), einfarbige Symbole, klare Überschriften, Hinweise als ruhige Kästen, Hell- und Dunkelmodus abgestimmt.
 - **Rückfall:** Fehlt die neue Oberfläche, öffnet sich das bisherige Fenster.
 
 ## [1.5.0] – 2026-12-23

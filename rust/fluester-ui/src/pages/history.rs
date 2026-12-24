@@ -27,7 +27,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     widgets::header(ui, &p, "Verlauf", "Deine Diktate – nur lokal gespeichert.");
     if let Some(problem) = &ctx.history.problem {
-        ui.colored_label(theme::WARN, problem);
+        widgets::callout(ui, &p, widgets::Callout::Warn, problem);
     }
 
     let s = summary(&ctx.history.items, chrono::Local::now().date_naive());
@@ -40,7 +40,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         stat(ui, &p, w, format!("{} min", s.minutes_saved), "gespart ggü. Tippen");
     });
 
-    section(ui, &p, &format!("DIKTATE ({})", ctx.history.items.len()));
+    section(ui, &p, &format!("Diktate ({})", ctx.history.items.len()));
     ui.horizontal(|ui| {
         ui.add(egui::TextEdit::singleline(&mut ctx.ui.history_filter).hint_text("Suchen …").desired_width(260.0));
         if !ctx.history.items.is_empty() {
@@ -90,11 +90,11 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
                     ui.label(RichText::new("· Befehl").small().color(theme::ACCENT_SOFT));
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Löschen").clicked() {
+                    if widgets::ghost(ui, &p, egui_phosphor::regular::TRASH, "Löschen").clicked() {
                         delete = Some(item.id.clone());
                     }
-                    let label = if copied.as_deref() == Some(item.id.as_str()) { "Kopiert" } else { "Kopieren" };
-                    if ui.small_button(label).clicked() {
+                    let (icon, label) = if copied.as_deref() == Some(item.id.as_str()) { (egui_phosphor::regular::CHECK, "Kopiert") } else { (egui_phosphor::regular::COPY, "Kopieren") };
+                    if widgets::ghost(ui, &p, icon, label).clicked() {
                         ui.ctx().copy_text(item.text.clone());
                         ctx.ui.copied = Some((item.id.clone(), std::time::Instant::now()));
                     }

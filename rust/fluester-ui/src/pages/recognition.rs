@@ -35,7 +35,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let engine = ctx.store.str("engine", os.engines()[0].value);
     match engine.as_str() {
         "apple" => {
-            section(ui, &p, "APPLE");
+            section(ui, &p, "Apple");
             card(ui, &p, |ui| {
                 ui.add_space(8.0);
                 ui.label("Läuft auf dem Mac, kostenlos und offline. Beim ersten Mal lädt macOS das Sprachpaket.");
@@ -44,7 +44,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         }
         "whisperLocal" => whisper(ui, ctx),
         _ => {
-            section(ui, &p, "ANBIETER");
+            section(ui, &p, "Anbieter");
             super::provider::show(ui, ctx, "cloudTranscription", true);
         }
     }
@@ -53,7 +53,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
 pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     let key = ctx.os.fields().whisper_model;
-    section(ui, &p, "WHISPER-MODELLE");
+    section(ui, &p, "Whisper-Modelle");
     if ctx.os == Os::Mac {
         widgets::note(ui, &p, "Braucht whisper.cpp: im Terminal „brew install whisper-cpp“.");
     }

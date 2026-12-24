@@ -132,7 +132,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
                 ui.colored_label(theme::GOOD, m);
             }
             Job::Failed(e) => {
-                ui.colored_label(theme::BAD, e);
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
             }
             _ => {}
         }
@@ -141,7 +141,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
                 ui.label(RichText::new(format!("{} Modelle geladen – oben bei „Modell“ aufklappen", list.len())).small().color(p.dim));
             }
             Job::Failed(e) => {
-                ui.colored_label(theme::BAD, e);
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
             }
             _ => {}
         }

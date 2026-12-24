@@ -25,7 +25,7 @@ Du hältst **Strg rechts**, sprichst und lässt los. Der Text landet sauber form
 - Linux auf x86_64 oder arm64 mit glibc, zum Beispiel Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch, openSUSE oder Mint.
 - PipeWire oder PulseAudio.
 - Rund 1 GB Platz.
-- Fürs App-Fenster: GTK 4 und libadwaita. Auf GNOME-Systemen (Fedora Workstation, Ubuntu) sind sie schon da. Sonst: `sudo dnf install libadwaita` (Fedora KDE) bzw. `sudo apt install libadwaita-1-0` (Kubuntu, Mint). Ohne sie geht alles über das Terminal.
+- Das App-Fenster (`fluester-ui`) liegt dem Paket bei und braucht nichts weiter. Nur das ältere Ersatzfenster (`fluester app --gtk`) nutzt GTK 4 und libadwaita: `sudo dnf install libadwaita` (Fedora KDE) bzw. `sudo apt install libadwaita-1-0` (Kubuntu, Mint).
 
 1. Terminal öffnen und einfügen:
 
@@ -270,7 +270,8 @@ dist/linux-x64/fluester selftest                           # Selbsttest
 **Aufbau:**
 - `dotnet/Fluester.Core` und `dotnet/Fluester.Engine`: Die Logik ist dieselbe wie unter Windows und auf dem Mac.
 - `linux/Fluester.Linux`: Dienst, evdev-Tastatur, uinput-Einfügen, Aufnahme und Mikrofon-Auswahl über `parecord`/`pw-record`/`arecord`, Desktop-Anbindung, Assistent.
-- `linux/Fluester.Linux/Gui`: App-Fenster mit GTK 4 und libadwaita über [Gir.Core](https://gircore.github.io). Es nutzt nur, was es seit libadwaita 1.1 gibt (Ubuntu 22.04), und zeichnet für den Selbsttest jede Seite als Bild (`fluester app --screenshots ordner`).
+- `rust/fluester-ui`: das App-Fenster (Einstellungen und Einrichtung, Rust/egui), dasselbe wie auf Mac und Windows. Es spricht über den Socket des Dienstes mit Flüster ([rust/IPC.md](../rust/IPC.md)).
+- `linux/Fluester.Linux/Gui`: älteres Ersatzfenster mit GTK 4 und libadwaita über [Gir.Core](https://gircore.github.io). Es nutzt nur, was es seit libadwaita 1.1 gibt (Ubuntu 22.04), und zeichnet für den Selbsttest jede Seite als Bild (`fluester app --screenshots ordner`).
 
 ## Stand
 

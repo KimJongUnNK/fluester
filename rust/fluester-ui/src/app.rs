@@ -43,34 +43,19 @@ impl Page {
         }
     }
 
-    /// Symbol im Kästchen (Phosphor-Icons, auf allen Systemen gleich).
+    /// Symbol in der Seitenleiste (Phosphor; gleiche Zeichen in allen Varianten).
     fn glyph(self) -> &'static str {
         use egui_phosphor::fill as i;
         match self {
-            Page::General => i::GEAR,
+            Page::General => i::SLIDERS_HORIZONTAL,
             Page::Recognition => i::MICROPHONE,
             Page::Cleanup => i::SPARKLE,
             Page::Styles => i::TEXT_AA,
             Page::Dictionary => i::BOOK_OPEN,
-            Page::Snippets => i::TEXT_T,
+            Page::Snippets => i::CLIPBOARD_TEXT,
             Page::History => i::CLOCK_COUNTER_CLOCKWISE,
-            Page::Permissions => i::LOCK,
+            Page::Permissions => i::SHIELD_CHECK,
             Page::About => i::INFO,
-        }
-    }
-
-    fn color(self) -> egui::Color32 {
-        use egui::Color32 as C;
-        match self {
-            Page::General => C::from_rgb(142, 142, 147),
-            Page::Recognition => C::from_rgb(10, 132, 255),
-            Page::Cleanup => theme::ACCENT,
-            Page::Styles => C::from_rgb(255, 149, 0),
-            Page::Dictionary => C::from_rgb(162, 132, 94),
-            Page::Snippets => C::from_rgb(48, 176, 199),
-            Page::History => C::from_rgb(88, 86, 214),
-            Page::Permissions => C::from_rgb(255, 59, 48),
-            Page::About => C::from_rgb(142, 142, 147),
         }
     }
 
@@ -126,10 +111,19 @@ impl App {
         let os = Os::current();
         let paths = Paths::for_os(os);
         let mut fonts = egui::FontDefinitions::default();
+        // Erst Symbole (landen in den Rückfällen), dann die UI-Schrift davor – auch die halbfette Familie kennt so die Symbole
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Fill);
+        // Feine Strich-Variante für die Seitenleiste (gewählter Eintrag: gefüllt)
+        egui_phosphor::add_font_bytes_as_family(&mut fonts, "phosphor-regular", egui_phosphor::Variant::Regular.font_bytes());
         let semibold = crate::native::add_system_fonts(&mut fonts, os);
         theme::SEMIBOLD_ON.store(semibold, std::sync::atomic::Ordering::Relaxed);
-        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Fill);
         cc.egui_ctx.set_fonts(fonts);
+        // Zum Testen: FLUESTER_UI_THEME=light|dark erzwingt ein Erscheinungsbild
+        match std::env::var("FLUESTER_UI_THEME").as_deref() {
+            Ok("light") => cc.egui_ctx.set_theme(egui::Theme::Light),
+            Ok("dark") => cc.egui_ctx.set_theme(egui::Theme::Dark),
+            _ => {}
+        }
         let dark = cc.egui_ctx.theme() == egui::Theme::Dark;
         let palette = Palette::for_os(dark, os);
         theme::apply(&cc.egui_ctx, palette);
@@ -155,42 +149,60 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         let Mode::Settings(current) = &mut self.mode else { return };
         let p = self.ctx.palette;
-        ui.add_space(14.0);
+        let windows = self.ctx.os == Os::Windows;
+        ui.add_space(16.0);
+        // Marke: kleines violettes Quadrat mit Wellenform, daneben der Name
         ui.horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.label(RichText::new("Flüster").size(18.0).bold());
+            ui.add_space(8.0);
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(7), theme::ACCENT);
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                egui_phosphor::fill::WAVEFORM,
+                egui::FontId::new(15.0, egui::FontFamily::Name("phosphor".into())),
+                egui::Color32::WHITE,
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new("Flüster").size(16.0).bold());
         });
+        ui.add_space(6.0);
         for (group, pages) in Page::GROUPS {
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(RichText::new(*group).small().bold().color(p.dim));
+                ui.add_space(10.0);
+                ui.label(RichText::new(*group).size(12.0).color(p.dim));
             });
+            ui.add_space(2.0);
             for page in pages.iter().copied() {
                 let selected = *current == page;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                 if selected || resp.hovered() {
-                    let fill = if selected { p.selected } else { p.selected.gamma_multiply(0.5) };
-                    ui.painter().rect_filled(rect, CornerRadius::same(if self.ctx.os == Os::Windows { 4 } else { 8 }), fill);
+                    let fill = if selected { p.selected } else { p.selected.gamma_multiply(0.55) };
+                    ui.painter().rect_filled(rect, CornerRadius::same(if windows { 4 } else { 7 }), fill);
                 }
-                if selected && self.ctx.os == Os::Windows {
+                if selected && windows {
                     let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), Vec2::new(3.0, 16.0));
                     ui.painter().rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
                 }
-                let tile = egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(22.0));
-                ui.painter().rect_filled(tile, CornerRadius::same(6), page.color());
+                // Gewählt: gefülltes Symbol in Textfarbe; sonst feine Strich-Variante, gedämpft
+                let (icon, family, icon_color) = if selected {
+                    (page.glyph(), "phosphor", p.text)
+                } else {
+                    (page.glyph(), "phosphor-regular", p.dim)
+                };
                 ui.painter().text(
-                    tile.center(),
+                    egui::pos2(rect.left() + 21.0, rect.center().y),
                     egui::Align2::CENTER_CENTER,
-                    page.glyph(),
-                    egui::FontId::proportional(13.0),
-                    egui::Color32::WHITE,
+                    icon,
+                    egui::FontId::new(17.0, egui::FontFamily::Name(family.into())),
+                    icon_color,
                 );
                 ui.painter().text(
                     egui::pos2(rect.left() + 40.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     page.title(),
-                    egui::FontId::proportional(14.0),
+                    if selected { egui::FontId::new(14.0, theme::heading_family()) } else { egui::FontId::proportional(14.0) },
                     p.text,
                 );
                 if resp.clicked() {
@@ -245,7 +257,7 @@ impl eframe::App for App {
             .frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(32, 22)))
             .show(ui, |ui| {
                 if let Some(problem) = self.ctx.store.problem.clone() {
-                    ui.colored_label(theme::WARN, problem);
+                    crate::widgets::callout(ui, &p, crate::widgets::Callout::Warn, &problem);
                 }
                 // Inhalt höchstens 760 breit, nie breiter als das Fenster
                 // (12 px Platz für die Bildlaufleiste, sonst liegt sie auf dem Kartenrand)

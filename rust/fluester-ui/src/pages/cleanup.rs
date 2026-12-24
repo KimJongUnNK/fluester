@@ -16,7 +16,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     });
     let mode = ctx.store.str("cleanup", os.cleanups()[0].value);
     if mode == "llm" {
-        section(ui, &p, "SPRACHMODELL");
+        section(ui, &p, "Sprachmodell");
         super::provider::show(ui, ctx, "cloudChat", false);
         widgets::note(
             ui,
@@ -24,12 +24,12 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
             "Claude, GPT, Gemini, Mistral, DeepSeek, Grok, hunderte weitere über OpenRouter – oder lokal mit Ollama bzw. LM Studio. Fällt die KI aus, gelten die Regeln.",
         );
     } else if mode == "appleIntelligence" && os == Os::Mac {
-        widgets::note(ui, &p, "Apple Intelligence läuft auf dem Mac (macOS 26). Ist es nicht verfügbar, gelten die Regeln.");
+        widgets::callout(ui, &p, widgets::Callout::Info, "Apple Intelligence läuft auf dem Mac (macOS 26). Ist es nicht verfügbar, gelten die Regeln.");
     }
 
     try_it(ui, ctx);
 
-    section(ui, &p, "REGELN");
+    section(ui, &p, "Regeln");
     card(ui, &p, |ui| {
         let s = &mut ctx.store;
         toggle_row(ui, &p, s, "removeFillers", true, "Füllwörter und Stotterer entfernen", "äh, ähm, um, uh …");
@@ -49,7 +49,7 @@ pub fn try_it(ui: &mut Ui, ctx: &mut Ctx) {
     use crate::net::Job;
     use egui::RichText;
     let p = ctx.palette;
-    section(ui, &p, "AUSPROBIEREN");
+    section(ui, &p, "Bereinigung testen");
     let running = ctx.link.running();
     let state = ctx.ui.try_result.lock().unwrap().clone();
     card(ui, &p, |ui| {
@@ -87,11 +87,11 @@ pub fn try_it(ui: &mut Ui, ctx: &mut Ctx) {
                 ui.label(RichText::new(if ai { "Ergebnis (mit KI):" } else { "Ergebnis (Regeln):" }).small().color(p.dim));
                 ui.label(RichText::new(text).bold());
                 if let Some(w) = v.get("warning").and_then(serde_json::Value::as_str).filter(|w| !w.is_empty()) {
-                    ui.colored_label(crate::theme::WARN, w);
+                    widgets::callout(ui, &p, widgets::Callout::Warn, w);
                 }
             }
             Job::Failed(e) => {
-                ui.colored_label(crate::theme::BAD, e);
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
             }
             _ => {}
         }

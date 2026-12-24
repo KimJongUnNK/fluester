@@ -2,14 +2,14 @@
 
 use crate::app::Ctx;
 use crate::widgets::{self, card, divider, section};
-use egui::{RichText, Ui};
+use egui::Ui;
 use serde_json::{Value, json};
 
 pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     widgets::header(ui, &p, "Textbausteine", "Ein Stichwort diktieren, Flüster setzt den ganzen Text ein – z. B. Adresse, Signatur, Links.");
 
-    section(ui, &p, "NEUER BAUSTEIN");
+    section(ui, &p, "Neuer Baustein");
     card(ui, &p, |ui| {
         ui.add_space(8.0);
         ui.add(egui::TextEdit::singleline(&mut ctx.ui.new_trigger).hint_text("Stichwort, z. B. „meine Adresse“").desired_width(f32::INFINITY));
@@ -31,7 +31,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     });
 
     let mut list = ctx.store.list("snippets");
-    section(ui, &p, &format!("BAUSTEINE ({})", list.len()));
+    section(ui, &p, &format!("Bausteine ({})", list.len()));
     if list.is_empty() {
         widgets::note(ui, &p, "Noch keine Bausteine.");
         return;
@@ -47,12 +47,11 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
             let mut trigger = e.get("trigger").and_then(Value::as_str).unwrap_or("").to_string();
             let mut text = e.get("text").and_then(Value::as_str).unwrap_or("").to_string();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("„").color(p.dim));
                 if ui.add(egui::TextEdit::singleline(&mut trigger).desired_width(ui.available_width() - 110.0)).changed() {
                     e["trigger"] = Value::String(trigger.clone());
                     edited = true;
                 }
-                if ui.button(RichText::new("Entfernen").color(p.dim)).clicked() {
+                if widgets::ghost(ui, &p, egui_phosphor::regular::TRASH, "Entfernen").clicked() {
                     remove = Some(i);
                 }
             });

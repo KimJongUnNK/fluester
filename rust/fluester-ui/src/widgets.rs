@@ -9,19 +9,20 @@ use crate::theme::Bold;
 
 /// Seitenkopf: großer Titel, darunter eine Zeile Erklärung.
 pub fn header(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
-    ui.add_space(4.0);
-    ui.label(RichText::new(title).size(26.0).bold());
+    ui.add_space(6.0);
+    ui.label(RichText::new(title).size(28.0).bold());
     if !subtitle.is_empty() {
+        ui.add_space(2.0);
         ui.label(RichText::new(subtitle).color(p.dim));
     }
-    ui.add_space(10.0);
+    ui.add_space(14.0);
 }
 
 /// Überschrift über einer Karte.
 pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
+    ui.add_space(22.0);
+    ui.label(RichText::new(title).size(15.0).bold().color(p.text));
     ui.add_space(8.0);
-    ui.label(RichText::new(title).size(13.0).bold().color(p.dim));
-    ui.add_space(2.0);
 }
 
 /// Karte mit feinem Rand; Inhalt untereinander, Zeilen durch Linien getrennt.
@@ -29,8 +30,8 @@ pub fn card<R>(ui: &mut Ui, p: &Palette, add: impl FnOnce(&mut Ui) -> R) -> R {
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 6))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(16, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             add(ui)
@@ -47,23 +48,68 @@ pub fn divider(ui: &mut Ui, p: &Palette) {
 
 /// Zeile: Titel (+ Hilfe) links, Bedienelement rechts.
 pub fn row<R>(ui: &mut Ui, p: &Palette, title: &str, help: &str, control: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(6.0);
-    let r = ui
-        .horizontal(|ui| {
-            let right_w = (ui.available_width() * 0.45).clamp(160.0, 340.0);
-            let left_w = (ui.available_width() - right_w - 12.0).max(120.0);
-            ui.allocate_ui_with_layout(Vec2::new(left_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                ui.set_width(left_w);
-                ui.label(RichText::new(title).color(p.text));
-                if !help.is_empty() {
-                    ui.label(RichText::new(help).small().color(p.dim));
-                }
+    ui.add_space(10.0);
+    // Bedienelement rechts zuerst (nur so breit wie nötig, höchstens 300), Text links bekommt den Rest
+    let top_left = ui.cursor().min;
+    let total = ui.available_width();
+    let max_right = (total * 0.5).clamp(140.0, 300.0);
+    let right_rect = egui::Rect::from_min_max(
+        egui::pos2(top_left.x + total - max_right, top_left.y),
+        egui::pos2(top_left.x + total, top_left.y + 400.0),
+    );
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(right_rect).layout(Layout::right_to_left(Align::Min)));
+    let inner = control(&mut right);
+    let used = right.min_rect();
+    let left_w = (total - used.width() - 20.0).max(140.0);
+    // Nur Titel (eine Zeile): mittig zum Bedienelement setzen
+    let line = ui.text_style_height(&egui::TextStyle::Body);
+    let dy = if help.is_empty() { ((used.height() - line) / 2.0).max(0.0) } else { 0.0 };
+    let left_rect = egui::Rect::from_min_size(top_left + Vec2::new(0.0, dy), Vec2::new(left_w, 400.0));
+    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(left_rect).layout(Layout::top_down(Align::Min)));
+    left.spacing_mut().item_spacing.y = 2.0;
+    left.label(RichText::new(title).color(p.text));
+    if !help.is_empty() {
+        left.label(RichText::new(help).small().color(p.dim));
+    }
+    let h = (left.min_rect().height() + dy).max(used.height());
+    ui.allocate_rect(egui::Rect::from_min_size(top_left, Vec2::new(total, h)), Sense::hover());
+    ui.add_space(10.0);
+    inner
+}
+
+/// Art eines Hinweises.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Callout {
+    Info,
+    Warn,
+    Error,
+}
+
+/// Hinweisfläche: getönt, mit Symbol – für Warnungen und Fehler als eigener Absatz.
+pub fn callout(ui: &mut Ui, p: &Palette, kind: Callout, text: &str) {
+    let (color, icon) = match kind {
+        Callout::Info => (theme::ACCENT_SOFT, egui_phosphor::fill::INFO),
+        Callout::Warn => (theme::WARN, egui_phosphor::fill::WARNING),
+        Callout::Error => (theme::BAD, egui_phosphor::fill::WARNING_CIRCLE),
+    };
+    let tint = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), if p.dark { 26 } else { 30 });
+    let edge = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), if p.dark { 60 } else { 90 });
+    // Text im Hellmodus dunkler als die Signalfarbe, sonst zu wenig Kontrast
+    let text_color = if p.dark { p.text } else { Color32::from_rgb(60, 50, 30) };
+    ui.add_space(4.0);
+    Frame::new()
+        .fill(tint)
+        .stroke(Stroke::new(1.0, edge))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.label(RichText::new(icon).color(color).size(15.0));
+                ui.add(egui::Label::new(RichText::new(text).color(text_color)).wrap());
             });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| control(ui)).inner
-        })
-        .inner;
-    ui.add_space(6.0);
-    r
+        });
+    ui.add_space(4.0);
 }
 
 /// Schalter wie in den Systemeinstellungen. Liefert true bei Änderung.
@@ -150,6 +196,15 @@ pub fn status_dot(ui: &mut Ui, color: Color32) {
 /// Hauptknopf (gefüllt, Violett).
 pub fn primary(ui: &mut Ui, text: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).bold()).fill(theme::ACCENT).corner_radius(CornerRadius::same(8)))
+}
+
+/// Leiser Knopf für Aktionen in Listen (Kopieren, Löschen …): Symbol + Text, gedämpft, Rahmen erst beim Überfahren.
+pub fn ghost(ui: &mut Ui, p: &Palette, icon: &str, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(format!("{icon} {text}")).size(13.0).color(p.dim))
+            .frame_when_inactive(false)
+            .corner_radius(CornerRadius::same(6)),
+    )
 }
 
 /// Hinweis unter einer Karte.

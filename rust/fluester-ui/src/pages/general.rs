@@ -40,47 +40,66 @@ pub fn status_card(ui: &mut Ui, ctx: &mut Ctx) {
         },
     };
     card(ui, &p, |ui| {
-        ui.add_space(8.0);
+        ui.add_space(12.0);
+        // Zeile 1: Zustand groß, rechts die Taste
         ui.horizontal(|ui| {
-            widgets::status_dot(ui, color);
-            ui.label(RichText::new(text).bold());
-            ui.add_space(8.0);
-            widgets::key_cap(ui, &p, &key);
-            ui.label(RichText::new("halten, sprechen, loslassen · 2× tippen = freihändig").color(p.dim));
+            let (r, _) = ui.allocate_exact_size(egui::Vec2::splat(12.0), egui::Sense::hover());
+            ui.painter().circle_filled(r.center(), 5.0, color);
+            if link.running == Some(true) && link.state() == "idle" {
+                ui.painter().circle_stroke(r.center(), 8.0, egui::Stroke::new(1.5, color.gamma_multiply(0.35)));
+            }
+            ui.label(RichText::new(text).size(17.0).bold());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                widgets::key_cap(ui, &p, &key);
+                ui.label(RichText::new("Taste").small().color(p.dim));
+            });
         });
+        // Zeile 2: Erklärung bzw. was gerade läuft
+        let mut lines = vec!["Halten, sprechen, loslassen · zweimal tippen = freihändig".to_string()];
         if link.running == Some(true) {
-            let info: Vec<String> = [("Mikrofon", link.field("microphone")), ("Erkennung", link.field("engine"))]
-                .into_iter()
-                .filter(|(_, v)| !v.is_empty())
-                .map(|(k, v)| format!("{k}: {v}"))
-                .collect();
-            if !info.is_empty() {
-                ui.label(RichText::new(info.join(" · ")).small().color(p.dim));
+            for (k, v) in [("Mikrofon", link.field("microphone")), ("Erkennung", link.field("engine"))] {
+                if !v.is_empty() {
+                    lines.push(format!("{k}: {v}"));
+                }
             }
         }
         if link.running == Some(false) {
-            ui.label(RichText::new("Einstellungen werden trotzdem gespeichert und beim nächsten Start übernommen.").small().color(p.dim));
+            lines.push("Einstellungen werden trotzdem gespeichert und beim nächsten Start übernommen.".into());
         }
+        ui.add_space(2.0);
+        for l in lines {
+            ui.label(RichText::new(l).small().color(p.dim));
+        }
+        ui.add_space(8.0);
+        ui.add(
+            egui::TextEdit::multiline(&mut ctx.ui.sample)
+                .hint_text("Hier reinklicken, Taste halten und sprechen …")
+                .desired_rows(2)
+                .margin(egui::Margin::symmetric(10, 8))
+                .desired_width(f32::INFINITY),
+        );
+        // Probleme: unter einer dünnen Linie, kleine Punkte, normaler Text
         let hotkey_off = link.running == Some(true)
             && link.status.as_ref().and_then(|s| s.get("hotkeyActive")).and_then(Value::as_bool) == Some(false);
         let mut problems = link.problems();
         if hotkey_off && problems.is_empty() {
             problems.push("Die Diktat-Taste ist gerade nicht aktiv – Berechtigungen prüfen.".into());
         }
-        for problem in problems {
-            ui.horizontal(|ui| {
-                widgets::status_dot(ui, theme::WARN);
-                ui.label(RichText::new(problem).color(theme::WARN));
-            });
+        if !problems.is_empty() {
+            ui.add_space(10.0);
+            divider(ui, &p);
+            ui.add_space(8.0);
+            ui.label(RichText::new(if problems.len() == 1 { "1 Hinweis".to_string() } else { format!("{} Hinweise", problems.len()) }).small().color(p.dim));
+            for problem in problems {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(2.0);
+                    let (r, _) = ui.allocate_exact_size(egui::Vec2::new(8.0, 18.0), egui::Sense::hover());
+                    ui.painter().circle_filled(r.center(), 3.0, theme::WARN);
+                    ui.add(egui::Label::new(RichText::new(problem).color(p.text)).wrap());
+                });
+            }
         }
-        ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::multiline(&mut ctx.ui.sample)
-                .hint_text("Hier reinklicken, Taste halten und sprechen …")
-                .desired_rows(2)
-                .desired_width(f32::INFINITY),
-        );
-        ui.add_space(8.0);
+        ui.add_space(12.0);
     });
 }
 
@@ -133,7 +152,7 @@ pub fn hotkey_picker(ui: &mut Ui, ctx: &mut Ctx) {
         }
     });
     if let Job::Failed(e) = &captured {
-        ui.colored_label(theme::BAD, e);
+        widgets::callout(ui, &p, widgets::Callout::Error, e);
     }
 }
 
@@ -194,7 +213,7 @@ pub fn mic_picker(ui: &mut Ui, ctx: &mut Ctx) {
     }
     match &state {
         Job::Failed(e) if running => {
-            ui.colored_label(theme::BAD, e);
+            widgets::callout(ui, &p, widgets::Callout::Error, e);
         }
         _ if !running => widgets::note(ui, &p, "Die Geräteliste kommt von der App – Flüster starten, dann erscheint sie hier."),
         _ => {}
@@ -226,7 +245,7 @@ pub fn mic_picker(ui: &mut Ui, ctx: &mut Ctx) {
             ui.colored_label(c, t);
         }
         Job::Failed(e) => {
-            ui.colored_label(theme::BAD, e);
+            widgets::callout(ui, &p, widgets::Callout::Error, e);
         }
         _ => {}
     }
@@ -255,7 +274,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     widgets::header(ui, &p, "Allgemein", "Taste halten, sprechen, loslassen – der Text landet dort, wo der Cursor steht.");
     status_card(ui, ctx);
 
-    section(ui, &p, "DIKTAT-TASTE");
+    section(ui, &p, "Diktat-Taste");
     card(ui, &p, |ui| {
         hotkey_picker(ui, ctx);
         let store = &mut ctx.store;
@@ -266,7 +285,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         toggle_row(ui, &p, store, "commandModeEnabled", true, "Command Mode", &cmd_help);
     });
 
-    section(ui, &p, "EINFÜGEN");
+    section(ui, &p, "Einfügen");
     let store = &mut ctx.store;
     card(ui, &p, |ui| {
         widgets::choice_row(ui, &p, store, "insertMethod", os.insert_methods(), "Methode", "„Tippen“ hilft bei Feldern, die kein Einfügen annehmen.");
@@ -284,7 +303,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         }
     });
 
-    section(ui, &p, "MIKROFON");
+    section(ui, &p, "Mikrofon");
     card(ui, &p, |ui| {
         mic_picker(ui, ctx);
         let store = &mut ctx.store;
@@ -308,7 +327,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         }
     });
 
-    section(ui, &p, "DARSTELLUNG & SYSTEM");
+    section(ui, &p, "Darstellung & System");
     let store = &mut ctx.store;
     card(ui, &p, |ui| {
         toggle_row(ui, &p, store, "sounds", true, "Töne beim Start und Ende", "");

@@ -286,12 +286,17 @@ pub fn busy<T>(slot: &Shared<T>) -> bool {
 
 #[cfg(all(test, unix))]
 mod tests {
+    /// Kurzer Ordner für Test-Sockets (macOS: temp_dir ist zu lang für Unix-Socket-Pfade).
+    fn short_tmp() -> std::path::PathBuf {
+        if cfg!(unix) && std::path::Path::new("/tmp").is_dir() { "/tmp".into() } else { std::env::temp_dir() }
+    }
+
     use super::*;
     use std::os::unix::net::UnixListener;
 
     /// Kleiner Test-Server: beantwortet `n` Verbindungen mit `answer(anfrage)`.
     fn server(n: usize, answer: fn(&Value) -> String) -> (Address, std::thread::JoinHandle<Vec<Value>>) {
-        let dir = std::env::temp_dir().join(format!("fluester-ui-ipc-{}-{}", std::process::id(), uuid::Uuid::new_v4().simple()));
+        let dir = short_tmp().join(format!("fui-{}-{}", std::process::id(), &uuid::Uuid::new_v4().simple().to_string()[..8]));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("t.sock");
         let listener = UnixListener::bind(&path).unwrap();
@@ -345,14 +350,14 @@ mod tests {
 
     #[test]
     fn missing_socket_means_not_running() {
-        let addr = Address::Unix(std::env::temp_dir().join("fluester-ui-gibts-nicht.sock"));
+        let addr = Address::Unix(short_tmp().join("fluester-ui-gibts-nicht.sock"));
         assert_eq!(request_at(&addr, "status", json!({}), Duration::from_millis(500)), Err(Error::NotRunning));
         assert_eq!(request_at(&Address::None, "status", json!({}), Duration::from_millis(500)), Err(Error::NotRunning));
     }
 
     #[test]
     fn silent_server_times_out() {
-        let dir = std::env::temp_dir().join(format!("fluester-ui-ipc-stumm-{}", std::process::id()));
+        let dir = short_tmp().join(format!("fui-stumm-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("s.sock");
         let _ = std::fs::remove_file(&path);

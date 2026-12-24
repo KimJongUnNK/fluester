@@ -92,7 +92,7 @@ pub fn list(ui: &mut Ui, ctx: &mut Ctx) -> bool {
         }
     });
     if let Job::Failed(e) = &state {
-        ui.colored_label(theme::WARN, e);
+        widgets::callout(ui, &p, widgets::Callout::Warn, e);
     }
     if !running {
         widgets::note(ui, &p, "Flüster läuft nicht – der Stand lässt sich nur mit laufender App prüfen.");

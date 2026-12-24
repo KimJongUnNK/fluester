@@ -64,7 +64,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
                 }
             }
             Job::Failed(e) => {
-                ui.colored_label(theme::BAD, e);
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
             }
             _ => {}
         }
@@ -74,7 +74,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
                 ui.colored_label(theme::GOOD, format!("Update{version} gestartet – Flüster startet gleich neu."));
             }
             Job::Failed(e) => {
-                ui.colored_label(theme::BAD, e);
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
             }
             _ => {}
         }

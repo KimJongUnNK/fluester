@@ -1,7 +1,7 @@
 //! Systemnahes Aussehen: Systemschrift und Fensterrahmen passend zum Betriebssystem.
 //!
 //! Windows 11: Segoe UI Variable (bzw. Segoe UI), Titelleiste in der Fensterfarbe (nahtlos), runde Ecken,
-//! dunkle Titelleiste im Dunkelmodus. Auf anderen Systemen bleibt die eingebaute Schrift.
+//! dunkle Titelleiste im Dunkelmodus. Mac/Linux: mitgelieferte Inter (Regular + SemiBold).
 
 use crate::platform::Os;
 use crate::theme::Palette;
@@ -9,33 +9,37 @@ use crate::theme::Palette;
 /// Name der Schriftfamilie für Überschriften (halbfett), falls die Systemschrift geladen wurde.
 pub const SEMIBOLD: &str = "semibold";
 
-/// Systemschrift in die Schriftliste einhängen. Gibt zurück, ob eine halbfette Variante da ist.
+// Inter ohne Private-Use-Bereich (U+E000–F8FF), damit dort die Phosphor-Symbole greifen:
+// pyftsubset --unicodes="U+0000-DFFF,U+F900-FFFF" --layout-features='*'
+static INTER_REGULAR: &[u8] = include_bytes!("../assets/fonts/Inter-Regular.ttf");
+static INTER_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/Inter-SemiBold.ttf");
+
+/// Schriften einhängen: Windows nimmt Segoe UI (Systemschrift), sonst bzw. als Rückfall Inter (mitgeliefert).
+/// Liefert immer true – eine halbfette Familie `semibold` ist danach vorhanden.
 pub fn add_system_fonts(fonts: &mut egui::FontDefinitions, os: Os) -> bool {
-    let candidates: &[(&str, &[&str])] = match os {
-        // Windows: statische Segoe-UI-Dateien (variable Schriften kann egui nicht in allen Stärken)
-        Os::Windows => &[("regular", &["segoeui.ttf"]), (SEMIBOLD, &["seguisb.ttf", "segoeuib.ttf"])],
-        _ => &[],
-    };
-    let dir = match os {
-        Os::Windows => std::env::var("WINDIR").map(|w| std::path::PathBuf::from(w).join("Fonts")).unwrap_or_else(|_| "C:\\Windows\\Fonts".into()),
-        _ => return false,
-    };
-    let mut semibold = false;
-    for (name, files) in candidates {
-        let Some(bytes) = files.iter().find_map(|f| std::fs::read(dir.join(f)).ok()) else { continue };
-        let key = format!("system-{name}");
-        fonts.font_data.insert(key.clone(), std::sync::Arc::new(egui::FontData::from_owned(bytes)));
-        if *name == SEMIBOLD {
-            // Eigene Familie: Systemschrift halbfett, dahinter die normalen Rückfälle (Symbole, Emoji)
-            let mut list = vec![key];
-            list.extend(fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default());
-            fonts.families.insert(egui::FontFamily::Name(SEMIBOLD.into()), list);
-            semibold = true;
-        } else {
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, key);
+    let mut regular: Option<Vec<u8>> = None;
+    let mut semibold: Option<Vec<u8>> = None;
+    if os == Os::Windows {
+        let dir = std::env::var("WINDIR")
+            .map(|w| std::path::PathBuf::from(w).join("Fonts"))
+            .unwrap_or_else(|_| "C:\\Windows\\Fonts".into());
+        regular = std::fs::read(dir.join("segoeui.ttf")).ok();
+        semibold = ["seguisb.ttf", "segoeuib.ttf"].iter().find_map(|f| std::fs::read(dir.join(f)).ok());
+        if regular.is_none() || semibold.is_none() {
+            regular = None;
+            semibold = None;
         }
     }
-    semibold
+    let regular = regular.unwrap_or_else(|| INTER_REGULAR.to_vec());
+    let semibold = semibold.unwrap_or_else(|| INTER_SEMIBOLD.to_vec());
+    fonts.font_data.insert("ui-regular".into(), std::sync::Arc::new(egui::FontData::from_owned(regular)));
+    fonts.font_data.insert("ui-semibold".into(), std::sync::Arc::new(egui::FontData::from_owned(semibold)));
+    let fallbacks = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "ui-regular".into());
+    let mut list = vec!["ui-semibold".to_string()];
+    list.extend(fallbacks);
+    fonts.families.insert(egui::FontFamily::Name(SEMIBOLD.into()), list);
+    true
 }
 
 /// Fensterrahmen an das Aussehen anpassen (nur Windows; sonst nichts).

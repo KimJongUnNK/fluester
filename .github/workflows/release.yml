@@ -76,7 +76,24 @@ jobs:
             on { print }
           ' CHANGELOG.md > dist/changes.md
           R="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/main/scripts"
+          D="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}"
           {
+            if [ -s dist/changes.md ]; then
+              echo "## Neu in $VERSION"
+              cat dist/changes.md
+              echo
+            fi
+            echo "## Download"
+            echo
+            echo "| System | Datei |"
+            echo "| --- | --- |"
+            echo "| macOS (Apple-Chip, 14+) | [Fluester-macOS.zip]($D/Fluester-macOS.zip) |"
+            echo "| Windows 10/11 (64 Bit) | [Fluester-Windows-x64.zip]($D/Fluester-Windows-x64.zip) |"
+            echo "| Linux x64 | [Fluester-Linux-x64.tar.gz]($D/Fluester-Linux-x64.tar.gz) |"
+            echo "| Linux arm64 | [Fluester-Linux-arm64.tar.gz]($D/Fluester-Linux-arm64.tar.gz) |"
+            echo
+            echo "Schon installiert? In Flüster **Über Flüster › Nach Updates suchen**."
+            echo
             echo "## Installieren"
             echo
             echo "**macOS** (Apple-Chip, macOS 14+) und **Linux** (x64/arm64) – im Terminal:"
@@ -87,12 +104,7 @@ jobs:
             echo '```powershell'
             echo "irm $R/install.ps1 | iex"
             echo '```'
-            echo "Oder die Datei für dein System unten laden. Schritt für Schritt: [macOS](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/macos.md) · [Windows](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/windows.md) · [Linux](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/linux.md)"
-            echo
-            if [ -s dist/changes.md ]; then
-              echo "## Neu in $VERSION"
-              cat dist/changes.md
-            fi
+            echo "Schritt für Schritt: [macOS](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/macos.md) · [Windows](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/windows.md) · [Linux](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/linux.md)"
           } > dist/notes.md
           cat dist/notes.md
       - name: Release veröffentlichen

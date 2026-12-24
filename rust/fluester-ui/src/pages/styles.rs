@@ -45,7 +45,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let mut s = styles(ctx);
     let mut changed = false;
 
-    section(ui, &p, "STIL PRO APP-ART");
+    section(ui, &p, "Stil pro App-Art");
     card(ui, &p, |ui| {
         for (n, (cat, name, apps, default)) in CATEGORIES.iter().enumerate() {
             if n > 0 {
@@ -70,7 +70,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     });
 
     // Eigene Zuordnungen: App → Kategorie
-    section(ui, &p, "EIGENE ZUORDNUNGEN");
+    section(ui, &p, "Eigene Zuordnungen");
     let mut overrides = s.get("overrides").and_then(Value::as_object).cloned().unwrap_or_default();
     let mut ov_changed = false;
     card(ui, &p, |ui| {
@@ -97,7 +97,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
             divider(ui, &p);
             let cur = overrides.get(&k).and_then(Value::as_str).unwrap_or("other").to_string();
             widgets::row(ui, &p, &k, "", |ui| {
-                if ui.button(RichText::new("Entfernen").color(p.dim)).clicked() {
+                if widgets::ghost(ui, &p, egui_phosphor::regular::TRASH, "Entfernen").clicked() {
                     overrides.remove(&k);
                     ov_changed = true;
                 }
