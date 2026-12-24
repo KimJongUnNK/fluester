@@ -6,6 +6,8 @@ use crate::theme;
 use crate::widgets::{self, card, divider, section};
 use egui::{CornerRadius, RichText, Stroke, Ui};
 use serde_json::{Map, Value};
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 pub const STYLES: &[(&str, &str, &str)] = &[
     ("formal", "Formell", "Hallo Lisa, passt dir Donnerstag um 15 Uhr? Liebe Grüße"),
@@ -50,7 +52,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
                 divider(ui, &p);
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(*name).strong());
+            ui.label(RichText::new(*name).bold());
             ui.label(RichText::new(*apps).small().color(p.dim));
             let cur = s.get(*cat).and_then(Value::as_str).unwrap_or(default).to_string();
             ui.horizontal_wrapped(|ui| {

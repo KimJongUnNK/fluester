@@ -20,6 +20,7 @@ uuid = { version = "1.30.0", features = ["v4"] }
 chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
 egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
 ureq = "3"
+raw-window-handle = "0.6"
 
 [profile.release]
 opt-level = 3
@@ -27,4 +28,4 @@ lto = "thin"
 strip = true
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_Graphics_Dwm"] }

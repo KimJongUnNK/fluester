@@ -6,6 +6,8 @@ use crate::platform::{Os, Paths};
 use crate::store::Store;
 use crate::theme::{self, Palette};
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, Vec2};
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -124,11 +126,14 @@ impl App {
         let os = Os::current();
         let paths = Paths::for_os(os);
         let mut fonts = egui::FontDefinitions::default();
+        let semibold = crate::native::add_system_fonts(&mut fonts, os);
+        theme::SEMIBOLD_ON.store(semibold, std::sync::atomic::Ordering::Relaxed);
         egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Fill);
         cc.egui_ctx.set_fonts(fonts);
         let dark = cc.egui_ctx.theme() == egui::Theme::Dark;
-        let palette = Palette::new(dark);
+        let palette = Palette::for_os(dark, os);
         theme::apply(&cc.egui_ctx, palette);
+        crate::native::style_window(cc, os, &palette);
         App {
             mode,
             told_saves: 0,
@@ -153,20 +158,24 @@ impl App {
         ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.add_space(6.0);
-            ui.label(RichText::new("Flüster").size(18.0).strong());
+            ui.label(RichText::new("Flüster").size(18.0).bold());
         });
         for (group, pages) in Page::GROUPS {
             ui.add_space(12.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                ui.label(RichText::new(*group).small().strong().color(p.dim));
+                ui.label(RichText::new(*group).small().bold().color(p.dim));
             });
             for page in pages.iter().copied() {
                 let selected = *current == page;
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 32.0), Sense::click());
                 if selected || resp.hovered() {
                     let fill = if selected { p.selected } else { p.selected.gamma_multiply(0.5) };
-                    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+                    ui.painter().rect_filled(rect, CornerRadius::same(if self.ctx.os == Os::Windows { 4 } else { 8 }), fill);
+                }
+                if selected && self.ctx.os == Os::Windows {
+                    let bar = egui::Rect::from_center_size(egui::pos2(rect.left() + 1.5, rect.center().y), Vec2::new(3.0, 16.0));
+                    ui.painter().rect_filled(bar, CornerRadius::same(2), theme::ACCENT);
                 }
                 let tile = egui::Rect::from_center_size(egui::pos2(rect.left() + 20.0, rect.center().y), Vec2::splat(22.0));
                 ui.painter().rect_filled(tile, CornerRadius::same(6), page.color());
@@ -194,14 +203,15 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         // Hell/dunkel folgt dem System
         let dark = ctx.theme() == egui::Theme::Dark;
         if self.dark != Some(dark) {
             self.dark = Some(dark);
-            self.ctx.palette = Palette::new(dark);
+            self.ctx.palette = Palette::for_os(dark, self.ctx.os);
             theme::apply(&ctx, self.ctx.palette);
+            crate::native::style_window(frame, self.ctx.os, &self.ctx.palette);
         }
         if self.ctx.store.tick() {
             ctx.request_repaint();

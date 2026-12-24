@@ -218,4 +218,14 @@ static partial class Native
         int backdrop = 2;                                       // DWMSBT_MAINWINDOW (Mica), ab Windows 11
         DwmSetWindowAttribute(hwnd, 38, ref backdrop, sizeof(int));
     }
+
+    /// <summary>Runde Ecken und Randfarbe für Popup-Fenster (Menüs), ab Windows 11; ältere Systeme ignorieren das.</summary>
+    public static void RoundCorners(IntPtr hwnd, System.Drawing.Color border)
+    {
+        if (hwnd == IntPtr.Zero) return;
+        int round = 3;                                          // DWMWCP_ROUNDSMALL – wie Windows-11-Kontextmenüs
+        DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
+        int color = border.R | border.G << 8 | border.B << 16;  // COLORREF 0x00BBGGRR
+        DwmSetWindowAttribute(hwnd, 34, ref color, sizeof(int)); // DWMWA_BORDER_COLOR
+    }
 }

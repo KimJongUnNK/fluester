@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Fluester.Core;
 using Fluester.Engine;
 
 namespace Fluester.Linux;
@@ -46,6 +47,7 @@ sealed class Overlay : IDisposable
     bool handsFree, command;
     double startedAt, hideAt = double.MaxValue;
     readonly float[] levels = new float[30];
+    readonly LevelMeter meter = new();
     int levelIndex;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly AutoResetEvent wake = new(false);
@@ -90,7 +92,7 @@ sealed class Overlay : IDisposable
     {
         lock (gate)
         {
-            if (phase != Phase.Listening) { Array.Clear(levels); startedAt = Now; }
+            if (phase != Phase.Listening) { Array.Clear(levels); meter.Reset(); startedAt = Now; }
             this.handsFree = handsFree;
             this.command = command;
             Set(Phase.Listening, "", double.MaxValue);
@@ -101,7 +103,7 @@ sealed class Overlay : IDisposable
     {
         lock (gate)
         {
-            levels[levelIndex] = level;
+            levels[levelIndex] = meter.Next(level);
             levelIndex = (levelIndex + 1) % levels.Length;
         }
     }

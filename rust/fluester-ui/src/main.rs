@@ -6,6 +6,7 @@
 mod app;
 mod history;
 mod ipc;
+mod native;
 mod net;
 mod onboarding;
 mod pages;

@@ -9,6 +9,8 @@ use crate::theme;
 use crate::widgets::{self, card, divider};
 use egui::{CornerRadius, Frame, Margin, RichText, Ui, Vec2};
 use serde_json::json;
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -142,7 +144,7 @@ impl Onboarding {
         match self.step {
             Step::Welcome => {
                 ui.add_space(24.0);
-                ui.label(RichText::new("Willkommen bei Flüster").size(30.0).strong());
+                ui.label(RichText::new("Willkommen bei Flüster").size(30.0).bold());
                 ui.label(RichText::new("Diktieren in jeder App – schneller als Tippen.").size(16.0).color(p.dim));
                 ui.add_space(18.0);
                 use egui_phosphor::fill as i;
@@ -156,7 +158,7 @@ impl Onboarding {
                             ui.label(RichText::new(icon).size(20.0).color(theme::ACCENT));
                         });
                         ui.vertical(|ui| {
-                            ui.label(RichText::new(title).strong());
+                            ui.label(RichText::new(title).bold());
                             ui.label(RichText::new(text).color(p.dim));
                         });
                     });
@@ -212,7 +214,7 @@ impl Onboarding {
             }
             Step::Done => {
                 ui.add_space(24.0);
-                ui.label(RichText::new("Fertig!").size(30.0).strong());
+                ui.label(RichText::new("Fertig!").size(30.0).bold());
                 let place = match os {
                     Os::Mac => "Flüster wartet in der Menüleiste.",
                     Os::Windows => "Flüster wartet im Infobereich unten rechts.",

@@ -35,7 +35,6 @@ sealed class TrayApp : ApplicationContext
         idleIcon = new Icon(AppIcon, SystemInformation.SmallIconSize);
         recordingIcon = Badge(idleIcon, Color.FromArgb(255, 59, 48));
         busyIcon = Badge(idleIcon, Color.FromArgb(255, 159, 10));
-        menu.Renderer = Theme.Dark ? new Theme.MenuRenderer() : new ToolStripProfessionalRenderer();
         menu.Opening += (_, _) => BuildMenu();
         tray = new NotifyIcon { Icon = idleIcon, Text = "Flüster", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowSettings(SettingsPage.General); };
@@ -135,8 +134,9 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Clear();
         var s = store.Current;
         var st = history.Summary;
-        menu.Items.Add(new ToolStripMenuItem(StatusLine()) { Enabled = false });
-        if (controller.LastError is { } err) menu.Items.Add(new ToolStripMenuItem("⚠ " + Shorten(err, 70)) { Enabled = false, ToolTipText = err });
+        // Kopfzeile: kleine graue Überschrift statt ausgegrautem Eintrag
+        menu.Items.Add(Header(StatusLine(), Theme.Secondary));
+        if (controller.LastError is { } err) menu.Items.Add(Header("⚠ " + Shorten(err, 70), Theme.Warn, err));
         menu.Items.Add(new ToolStripSeparator());
 
         menu.Items.Add(controller.State == DictationState.Recording ? "Diktat beenden" : "Freihändig diktieren", null, (_, _) => controller.ToggleFromMenu());
@@ -155,7 +155,7 @@ sealed class TrayApp : ApplicationContext
         hist.DropDownItems.Add(new ToolStripSeparator());
         hist.DropDownItems.Add("Ganzen Verlauf zeigen …", null, (_, _) => ShowSettings(SettingsPage.History));
         menu.Items.Add(hist);
-        menu.Items.Add(new ToolStripMenuItem($"{st.WeekWords:N0} Wörter diese Woche · {st.Wpm} WPM · {st.MinutesSaved} min gespart") { Enabled = false });
+        menu.Items.Add(Header($"{st.WeekWords:N0} Wörter diese Woche · {st.Wpm} WPM · {st.MinutesSaved} min gespart", Theme.Secondary));
         menu.Items.Add(new ToolStripSeparator());
 
         var engine = new ToolStripMenuItem("Erkennung: " + s.Engine.Label());
@@ -171,8 +171,16 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Einrichtung …", null, (_, _) => ShowOnboarding());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Flüster beenden", null, (_, _) => ExitThread());
-        foreach (ToolStripItem i in menu.Items) if (Theme.Dark) i.ForeColor = Theme.Text;
+        Theme.StyleMenu(menu);
     }
+
+    static ToolStripLabel Header(string text, Color color, string? tooltip = null) => new(text)
+    {
+        ForeColor = color,
+        Font = Theme.Small,
+        ToolTipText = tooltip,
+        TextAlign = ContentAlignment.MiddleLeft,
+    };
 
     static string Shorten(string s, int max) => s.Length > max ? s[..max] + "…" : s;
 

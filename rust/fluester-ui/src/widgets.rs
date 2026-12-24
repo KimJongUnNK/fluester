@@ -4,11 +4,13 @@
 use crate::platform::Choice;
 use crate::theme::{self, Palette};
 use egui::{Align, Color32, CornerRadius, Frame, Layout, Margin, RichText, Sense, Stroke, Ui, Vec2};
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 /// Seitenkopf: großer Titel, darunter eine Zeile Erklärung.
 pub fn header(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
     ui.add_space(4.0);
-    ui.label(RichText::new(title).size(26.0).strong());
+    ui.label(RichText::new(title).size(26.0).bold());
     if !subtitle.is_empty() {
         ui.label(RichText::new(subtitle).color(p.dim));
     }
@@ -18,7 +20,7 @@ pub fn header(ui: &mut Ui, p: &Palette, title: &str, subtitle: &str) {
 /// Überschrift über einer Karte.
 pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(title).size(13.0).strong().color(p.dim));
+    ui.label(RichText::new(title).size(13.0).bold().color(p.dim));
     ui.add_space(2.0);
 }
 
@@ -135,7 +137,7 @@ pub fn key_cap(ui: &mut Ui, p: &Palette, text: &str) {
         .corner_radius(CornerRadius::same(6))
         .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).strong());
+            ui.label(RichText::new(text).bold());
         });
 }
 
@@ -147,7 +149,7 @@ pub fn status_dot(ui: &mut Ui, color: Color32) {
 
 /// Hauptknopf (gefüllt, Violett).
 pub fn primary(ui: &mut Ui, text: &str) -> egui::Response {
-    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).strong()).fill(theme::ACCENT).corner_radius(CornerRadius::same(8)))
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::WHITE).bold()).fill(theme::ACCENT).corner_radius(CornerRadius::same(8)))
 }
 
 /// Hinweis unter einer Karte.

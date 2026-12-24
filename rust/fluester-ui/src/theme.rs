@@ -22,7 +22,58 @@ pub struct Palette {
     pub field: Color32,
 }
 
+/// Ist die halbfette Systemschrift geladen? (Windows: Segoe UI Semibold)
+pub static SEMIBOLD_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `.bold()`: kräftige Schrift – halbfette Systemschrift, wenn vorhanden, sonst egui-„strong“.
+pub trait Bold {
+    fn bold(self) -> egui::RichText;
+}
+
+impl Bold for egui::RichText {
+    fn bold(self) -> egui::RichText {
+        let r = self.strong();
+        if SEMIBOLD_ON.load(std::sync::atomic::Ordering::Relaxed) {
+            r.family(FontFamily::Name(crate::native::SEMIBOLD.into()))
+        } else {
+            r
+        }
+    }
+}
+
 impl Palette {
+    /// Farben je System: Windows nach Windows 11 (neutrale Grautöne wie die Einstellungen-App), sonst Flüster-Look.
+    pub fn for_os(dark: bool, os: crate::platform::Os) -> Palette {
+        if os != crate::platform::Os::Windows {
+            return Palette::new(dark);
+        }
+        if dark {
+            Palette {
+                dark,
+                window: Color32::from_rgb(32, 32, 32),
+                sidebar: Color32::from_rgb(32, 32, 32),
+                card: Color32::from_rgb(43, 43, 43),
+                border: Color32::from_rgb(29, 29, 29),
+                text: Color32::from_rgb(255, 255, 255),
+                dim: Color32::from_rgb(197, 197, 197),
+                selected: Color32::from_rgba_unmultiplied(255, 255, 255, 15),
+                field: Color32::from_rgb(45, 45, 45),
+            }
+        } else {
+            Palette {
+                dark,
+                window: Color32::from_rgb(243, 243, 243),
+                sidebar: Color32::from_rgb(243, 243, 243),
+                card: Color32::from_rgb(251, 251, 251),
+                border: Color32::from_rgb(229, 229, 229),
+                text: Color32::from_rgb(26, 26, 26),
+                dim: Color32::from_rgb(96, 96, 96),
+                selected: Color32::from_rgba_unmultiplied(0, 0, 0, 10),
+                field: Color32::from_rgb(255, 255, 255),
+            }
+        }
+    }
+
     pub fn new(dark: bool) -> Palette {
         if dark {
             Palette {

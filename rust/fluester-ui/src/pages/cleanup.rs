@@ -4,6 +4,8 @@ use crate::app::Ctx;
 use crate::platform::Os;
 use crate::widgets::{self, card, divider, section, toggle_row};
 use egui::Ui;
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
@@ -83,7 +85,7 @@ pub fn try_it(ui: &mut Ui, ctx: &mut Ctx) {
                 let text = v.get("text").and_then(serde_json::Value::as_str).unwrap_or("");
                 let ai = v.get("usedAi").and_then(serde_json::Value::as_bool) == Some(true);
                 ui.label(RichText::new(if ai { "Ergebnis (mit KI):" } else { "Ergebnis (Regeln):" }).small().color(p.dim));
-                ui.label(RichText::new(text).strong());
+                ui.label(RichText::new(text).bold());
                 if let Some(w) = v.get("warning").and_then(serde_json::Value::as_str).filter(|w| !w.is_empty()) {
                     ui.colored_label(crate::theme::WARN, w);
                 }

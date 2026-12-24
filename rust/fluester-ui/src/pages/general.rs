@@ -8,6 +8,8 @@ use crate::theme;
 use crate::widgets::{self, card, divider, row, section, toggle_row};
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 /// Anzeigename der Diktat-Taste (feste Wahl oder eigene Taste).
 pub fn hotkey_label(ctx: &Ctx) -> String {
@@ -41,7 +43,7 @@ pub fn status_card(ui: &mut Ui, ctx: &mut Ctx) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             widgets::status_dot(ui, color);
-            ui.label(RichText::new(text).strong());
+            ui.label(RichText::new(text).bold());
             ui.add_space(8.0);
             widgets::key_cap(ui, &p, &key);
             ui.label(RichText::new("halten, sprechen, loslassen · 2× tippen = freihändig").color(p.dim));

@@ -85,18 +85,87 @@ static class Theme
     /// <summary>Dunkles Kontextmenü (Tray).</summary>
     public sealed class MenuRenderer : ToolStripProfessionalRenderer
     {
-        public MenuRenderer() : base(new MenuColors()) { RoundedEdges = true; }
+        // Farben beim Erzeugen festhalten: Theme.Dark wird bei jedem Öffnen neu gelesen und ein neuer Renderer gesetzt
+        readonly Color card = Card, text = Text, secondary = Secondary, border = Border, hover;
+
+        public MenuRenderer() : base(new MenuColors())
+        {
+            RoundedEdges = false;
+            hover = Dark ? Color.FromArgb(61, 61, 61) : Color.FromArgb(235, 235, 235);
+        }
+
+        protected override void OnRenderToolStripBackground(ToolStripRenderEventArgs e)
+        {
+            using var b = new SolidBrush(card);
+            e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        // Rand zeichnet Windows 11 selbst (DWM, rund); auf Windows 10 eine feine Linie
+        protected override void OnRenderToolStripBorder(ToolStripRenderEventArgs e)
+        {
+            if (Environment.OSVersion.Version.Build >= 22000) return;
+            using var p = new Pen(border);
+            var r = e.AffectedBounds;
+            e.Graphics.DrawRectangle(p, r.X, r.Y, r.Width - 1, r.Height - 1);
+        }
+
+        protected override void OnRenderImageMargin(ToolStripRenderEventArgs e)
+        {
+            using var b = new SolidBrush(card);
+            e.Graphics.FillRectangle(b, e.AffectedBounds);
+        }
+
+        protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
+        {
+            if (!e.Item.Selected || !e.Item.Enabled) return;
+            var r = new Rectangle(4, 1, e.Item.Width - 8, e.Item.Height - 2);
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var path = Rounded(r, 4);
+            using var b = new SolidBrush(hover);
+            e.Graphics.FillPath(b, path);
+        }
+
+        protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e)
+        {
+            int y = e.Item.Height / 2;
+            using var p = new Pen(border);
+            e.Graphics.DrawLine(p, 1, y, e.Item.Width - 2, y);
+        }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
         {
-            e.TextColor = e.Item.Enabled ? Text : Secondary;
+            // Überschriften/Infozeilen (ToolStripLabel) behalten ihre Farbe, sonst Text bzw. grau wenn deaktiviert
+            e.TextColor = e.Item is ToolStripLabel ? e.Item.ForeColor : e.Item.Enabled ? text : secondary;
+            e.TextFormat |= TextFormatFlags.EndEllipsis;
             base.OnRenderItemText(e);
         }
 
         protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
         {
-            e.ArrowColor = Text;
+            e.ArrowColor = secondary;
             base.OnRenderArrow(e);
+        }
+
+        /// <summary>Häkchen selbst zeichnen – ohne Kästchen, wie unter Windows 11.</summary>
+        protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
+        {
+            var r = e.ImageRectangle;
+            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f, u = Math.Max(r.Width, 12) / 16f;
+            e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using var p = new Pen(text, 1.6f * u) { StartCap = System.Drawing.Drawing2D.LineCap.Round, EndCap = System.Drawing.Drawing2D.LineCap.Round };
+            e.Graphics.DrawLines(p, new[] { new PointF(cx - 4.5f * u, cy), new PointF(cx - 1.5f * u, cy + 3f * u), new PointF(cx + 4.5f * u, cy - 3.5f * u) });
+        }
+
+        static System.Drawing.Drawing2D.GraphicsPath Rounded(Rectangle r, int radius)
+        {
+            int d = radius * 2;
+            var path = new System.Drawing.Drawing2D.GraphicsPath();
+            path.AddArc(r.X, r.Y, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
         }
 
         sealed class MenuColors : ProfessionalColorTable
@@ -106,14 +175,54 @@ static class Theme
             public override Color ImageMarginGradientMiddle => Card;
             public override Color ImageMarginGradientEnd => Card;
             public override Color MenuBorder => Border;
-            public override Color MenuItemBorder => Selected;
+            public override Color MenuItemBorder => Color.Transparent;
             public override Color MenuItemSelected => Selected;
             public override Color MenuItemSelectedGradientBegin => Selected;
             public override Color MenuItemSelectedGradientEnd => Selected;
             public override Color SeparatorDark => Border;
             public override Color SeparatorLight => Border;
-            public override Color CheckBackground => Selected;
-            public override Color CheckSelectedBackground => Selected;
+            public override Color CheckBackground => Card;
+            public override Color CheckSelectedBackground => Card;
+            public override Color CheckPressedBackground => Card;
         }
+    }
+
+    /// <summary>Kontextmenü im Windows-11-Stil einrichten: Renderer (hell/dunkel neu gelesen), Schrift, Abstände,
+    /// runde Ecken – auch für alle Untermenüs. Nach dem Befüllen aufrufen.</summary>
+    public static void StyleMenu(ToolStripDropDownMenu menu)
+    {
+        var renderer = new MenuRenderer();
+        var font = Body;
+        Style(menu, renderer, font);
+    }
+
+    static void Style(ToolStripDropDownMenu dd, ToolStripRenderer renderer, Font font)
+    {
+        dd.Renderer = renderer;
+        dd.Font = font;
+        dd.BackColor = Card;
+        dd.Padding = new Padding(0, 4, 0, 4);
+        bool checks = false;
+        foreach (ToolStripItem item in dd.Items)
+        {
+            if (item is ToolStripMenuItem { Checked: true } or ToolStripMenuItem { CheckOnClick: true }) checks = true;
+            if (item is ToolStripSeparator sep) { sep.Margin = new Padding(0, 3, 0, 3); continue; }
+            item.Padding = item is ToolStripLabel ? new Padding(6, 4, 8, 2) : new Padding(4, 6, 8, 6);
+            if (item is ToolStripMenuItem mi && mi.HasDropDownItems && mi.DropDown is ToolStripDropDownMenu sub)
+                Style(sub, renderer, font);
+        }
+        // Kein grauer Bildrand-Streifen; Platz fürs Häkchen nur, wo es Häkchen gibt
+        dd.ShowImageMargin = false;
+        dd.ShowCheckMargin = checks;
+        if (!dd.IsHandleCreated) dd.HandleCreated += (_, _) => Native.RoundCorners(dd.Handle, Border);
+        else Native.RoundCorners(dd.Handle, Border);
+        // Fenster von Untermenüs entstehen erst beim Aufklappen
+        dd.Opened -= RoundOnOpen;
+        dd.Opened += RoundOnOpen;
+    }
+
+    static void RoundOnOpen(object? sender, EventArgs e)
+    {
+        if (sender is ToolStripDropDown d && d.IsHandleCreated) Native.RoundCorners(d.Handle, Border);
     }
 }

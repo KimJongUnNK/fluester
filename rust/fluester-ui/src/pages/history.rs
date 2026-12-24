@@ -5,6 +5,8 @@ use crate::history::summary;
 use crate::theme;
 use crate::widgets::{self, card, divider, section};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
+#[allow(unused_imports)]
+use crate::theme::Bold;
 
 fn stat(ui: &mut Ui, p: &crate::theme::Palette, width: f32, value: String, label: &str) {
     Frame::new()
@@ -15,7 +17,7 @@ fn stat(ui: &mut Ui, p: &crate::theme::Palette, width: f32, value: String, label
         .show(ui, |ui| {
             ui.set_width(width);
             ui.vertical(|ui| {
-                ui.label(RichText::new(value).size(22.0).strong());
+                ui.label(RichText::new(value).size(22.0).bold());
                 ui.label(RichText::new(label).small().color(p.dim));
             });
         });

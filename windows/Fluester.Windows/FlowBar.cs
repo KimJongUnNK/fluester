@@ -1,3 +1,4 @@
+using Fluester.Core;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -27,6 +28,7 @@ sealed class FlowBar : System.Windows.Forms.Form
     bool handsFree, command;
     readonly float[] levels = new float[30];
     int levelIndex;
+    readonly LevelMeter meter = new();
     double startedAt;
     readonly System.Windows.Forms.Timer anim = new() { Interval = 33 };
     readonly System.Windows.Forms.Timer hide = new();
@@ -104,6 +106,7 @@ sealed class FlowBar : System.Windows.Forms.Form
         if (phase != BarPhase.Listening)
         {
             Array.Clear(levels);
+            meter.Reset();
             startedAt = KeyboardHook.Clock.Elapsed.TotalSeconds;
         }
         Set(BarPhase.Listening, "");
@@ -111,6 +114,7 @@ sealed class FlowBar : System.Windows.Forms.Form
 
     public void PushLevel(float level)
     {
+        level = meter.Next(level);
         levels[levelIndex] = level;
         levelIndex = (levelIndex + 1) % levels.Length;
     }
@@ -216,12 +220,14 @@ sealed class FlowBar : System.Windows.Forms.Form
                     g.FillEllipse(rb, dotCx - ring, cy - ring, ring * 2, ring * 2);
                 using (var b = new SolidBrush(accent)) g.FillEllipse(b, dotCx - 4 * s, cy - 4 * s, 8 * s, 8 * s);
                 // Wellenform: abgerundete Balken, lauter = heller
-                float bx = left + 22 * s, bw = 2.6f * s, gap = 2.2f * s, maxH = h - 18 * s;
+                float bx = left + 22 * s, bw = 2.6f * s, gap = 2.2f * s, maxH = h - 12 * s;
                 var tint = command ? Color.FromArgb(184, 153, 255) : Color.White;
                 for (int i = 0; i < levels.Length; i++)
                 {
                     float lv = Math.Clamp(levels[(levelIndex + i) % levels.Length], 0f, 1f);
-                    float bh = Math.Max(3 * s, (float)Math.Pow(lv, 0.8) * maxH);
+                    // Ältere Balken (links) etwas kleiner → Welle läuft sichtbar nach links aus
+                    float age = 0.55f + 0.45f * i / (levels.Length - 1);
+                    float bh = Math.Max(3 * s, lv * age * maxH);
                     using var bar = new SolidBrush(Color.FromArgb((int)(120 + 135 * lv), tint));
                     using var path = Pill(new RectangleF(bx + i * (bw + gap), cy - bh / 2, bw, bh));
                     g.FillPath(bar, path);

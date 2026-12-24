@@ -742,6 +742,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui-phosphor",
+ "raw-window-handle",
  "serde",
  "serde_json",
  "ureq",
