@@ -1,0 +1,49 @@
+name: Rust-Oberfläche
+
+on:
+  push:
+    paths: ["rust/**", ".github/workflows/rust-ui.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust-ui.yml"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: ${{ matrix.os }} – Tests und Build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: rust/fluester-ui
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Linux-Bibliotheken
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-x11-0 libgl1 libegl1 xvfb imagemagick
+      - name: Tests
+        run: cargo test --locked
+      - name: Build (Release)
+        run: cargo build --release --locked
+      - name: Bildschirmfotos aller Seiten (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p shots home
+          printf '%s' '{"hotkey":"rightCtrl","dictionary":[{"id":"a","term":"Beeni","soundsLike":["bini"]}],"snippets":[{"id":"s","trigger":"meine Adresse","text":"Musterweg 1"}]}' > home/settings.json
+          for os in mac windows linux; do
+            for pg in general recognition cleanup styles dictionary snippets history permissions about; do
+              FLUESTER_HOME=$PWD/home FLUESTER_UI_OS=$os timeout 25 xvfb-run -a -s "-screen 0 1000x720x24" \
+                bash -c "./target/release/fluester-ui --page $pg & sleep 4; import -window root -crop 980x700+0+0 shots/$os-$pg.png; kill %1" || true
+              test -s shots/$os-$pg.png
+            done
+          done
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: rust-ui-bildschirmfotos
+          path: rust/fluester-ui/shots

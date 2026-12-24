@@ -1,0 +1,26 @@
+[package]
+name = "fluester-ui"
+version = "0.1.0"
+edition = "2024"
+description = "Flüster – Einstellungen und Einrichtung (eine Oberfläche für macOS, Windows, Linux)"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "fluester-ui"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }
+egui = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+dirs = "6"
+uuid = { version = "1.30.0", features = ["v4"] }
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+egui-phosphor = { version = "0.15", default-features = false, features = ["fill"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
