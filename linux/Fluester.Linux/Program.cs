@@ -18,7 +18,7 @@ static class Program
             return cmd switch
             {
                 "run" => RunDaemon(rest.Contains("--background")),
-                "app" or "gui" or "fenster" or "einstellungen" or "settings" or "open" => Gui.DesktopApp.Run(rest),
+                "app" or "gui" or "fenster" or "einstellungen" or "settings" or "open" => UiLauncher.Run(rest),
                 "integrate" => Cli.Integrate(),
                 "e2e-keys" => SelfTest.PressHotkey(rest),
                 "setup" => Setup.Run(rest),
@@ -63,6 +63,8 @@ static class Cli
             Flüster {Ver} – Diktieren in jeder App. Taste halten, sprechen, loslassen.
 
               fluester app                App-Fenster: Einstellungen, Verlauf, Wörterbuch, Einrichtung (auch im App-Menü)
+              fluester app --page <seite> bestimmte Seite (general, recognition, cleanup, styles, dictionary, snippets, history, permissions, about)
+              fluester app --gtk          das bisherige GTK-Fenster
               fluester setup              Einrichtung im Terminal (Rechte, Werkzeuge, Mikrofon, Taste, Modell, Autostart)
               fluester mic                Mikrofon wählen und Pegel testen
               fluester mic list | test | <nummer>

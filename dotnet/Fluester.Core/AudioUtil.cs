@@ -186,3 +186,29 @@ public static class AudioUtil
         return Math.Min(44, stream.Length);
     }
 }
+
+/// <summary>Macht aus dem Mikrofonpegel (0…1, logarithmisch) eine gut sichtbare Wellenform:
+/// passt sich an leise und laute Mikrofone an (Grundrauschen und Spitze werden laufend geschätzt),
+/// damit normale Sprache die Leiste füllt und Stille flach bleibt.</summary>
+public sealed class LevelMeter
+{
+    float floor = -1, peak, shown;
+
+    public void Reset() { floor = -1; peak = 0; shown = 0; }
+
+    public float Next(float raw)
+    {
+        raw = Math.Clamp(raw, 0f, 1f);
+        if (floor < 0) { floor = raw; peak = raw + 0.3f; }
+        // Grundrauschen: fällt sofort, steigt langsam (Sprache hebt es kaum an)
+        floor = raw < floor ? raw : floor + 0.0015f;
+        // Spitze: steigt sofort, fällt langsam; mindestens 0,22 über dem Rauschen (sonst wirkt Rauschen wie Sprache)
+        peak = raw > peak ? raw : peak - 0.003f;
+        peak = Math.Max(peak, floor + 0.22f);
+        float v = Math.Clamp((raw - floor - 0.04f) / (peak - floor - 0.04f), 0f, 1f);
+        v = MathF.Pow(v, 0.75f);
+        // Schnell hoch, etwas weicher runter
+        shown = v > shown ? v : shown * 0.55f + v * 0.45f;
+        return shown;
+    }
+}

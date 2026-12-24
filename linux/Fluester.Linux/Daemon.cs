@@ -11,7 +11,7 @@ namespace Fluester.Linux;
 
 /// <summary>Der Hintergrunddienst: Taste → Aufnahme → Erkennung → Bereinigung → Einfügen.
 /// Alle Ereignisse laufen über eine Warteschlange auf einem Thread – keine Wettläufe zwischen Tastatur, Timer und Socket.</summary>
-sealed class Daemon : IDisposable
+sealed partial class Daemon : IDisposable
 {
     public static string SocketPath => Path.Combine(Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR") is { Length: > 0 } r ? r : Path.GetTempPath(),
         "fluester.sock");
@@ -40,7 +40,6 @@ sealed class Daemon : IDisposable
     string? selection;
     TargetApp target = TargetApp.Unknown;
     CancellationTokenSource? work;
-    FileSystemWatcher? settingsWatcher;
     Socket? server;
 
     public Daemon() => service = new DictationService(secrets);
@@ -68,11 +67,11 @@ sealed class Daemon : IDisposable
         tracker.CommandModifier += () => Post(UpgradeToCommand);
         tracker.OtherKey += () => Post(gestures.OtherKeyPressed);
         tracker.Escape += () => Post(() => { if (state != State.Idle) Cancel(true); });
-        watcher.Key += tracker.Feed;
+        watcher.Key += OnKey;
         watcher.Problem += msg => Post(() => Problem(msg));
         ApplySettings(store.Current);
         store.Changed += s => Post(() => ApplySettings(s));
-        WatchSettings();
+        WatchSettingsFile();
 
         keyboardProblem = keyboard.Open();
         if (keyboardProblem != null) Problem(keyboardProblem + " – Text landet dann in der Zwischenablage");
@@ -194,28 +193,6 @@ sealed class Daemon : IDisposable
             bar.ShowWhenIdle = s.ShowIdleBar;
             if (state == State.Idle && bar.Current is Overlay.Phase.Idle or Overlay.Phase.Hidden) bar.Idle();
         }
-    }
-
-    void WatchSettings()
-    {
-        try
-        {
-            // Alle Arten zu speichern: direkt (Editor), neu angelegt, oder per Umbenennen (fluester mic/model/setup schreiben atomar)
-            settingsWatcher = new FileSystemWatcher(Paths.Config) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName };
-            DateTime last = default;
-            void OnChange(string? name)
-            {
-                if (name != "settings.json" || (DateTime.UtcNow - last).TotalMilliseconds < 300) return;
-                last = DateTime.UtcNow;
-                Thread.Sleep(100);
-                Post(() => { store.Reload(); Prewarm(); });
-            }
-            settingsWatcher.Changed += (_, e) => OnChange(e.Name);
-            settingsWatcher.Created += (_, e) => OnChange(e.Name);
-            settingsWatcher.Renamed += (_, e) => OnChange(e.Name);
-            settingsWatcher.EnableRaisingEvents = true;
-        }
-        catch (Exception e) { Log.Write("Einstellungen beobachten: " + e.Message); }
     }
 
     void Prewarm()
@@ -500,13 +477,15 @@ sealed class Daemon : IDisposable
             server = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
             server.Bind(new UnixDomainSocketEndPoint(SocketPath));
             File.SetUnixFileMode(SocketPath, UnixFileMode.UserRead | UnixFileMode.UserWrite);
-            server.Listen(4);
+            server.Listen(16);
             new Thread(() =>
             {
                 while (true)
                 {
                     Socket client;
                     try { client = server.Accept(); } catch { return; }
+                    // Oberfläche (JSON, rust/IPC.md): eigener Task, Socket gehört dann ihm
+                    try { if (TryServeJson(client)) continue; } catch (Exception e) { Log.Write("UI-Kanal: " + e.Message); }
                     try
                     {
                         var buf = new byte[256];
@@ -638,7 +617,7 @@ sealed class Daemon : IDisposable
         watcher.Dispose();
         recorder.Dispose();
         keyboard.Dispose();
-        settingsWatcher?.Dispose();
+        settingsFileWatcher?.Dispose();
         server?.Dispose();
         try { File.Delete(SocketPath); } catch { }
     }

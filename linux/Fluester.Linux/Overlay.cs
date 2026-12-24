@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using Fluester.Core;
 using Fluester.Engine;
 
 namespace Fluester.Linux;
@@ -15,10 +16,14 @@ sealed class Overlay : IDisposable
 {
     public enum Phase { Hidden, Idle, Listening, Processing, Done, Error }
 
-    /// <summary>Breite beim Zuhören: Punkt, 30 Pegelbalken, Dauer und die Knöpfe ■ ✕ haben Platz.</summary>
-    const int ListeningWidth = 330;
+    /// <summary>Breite beim Zuhören: Punkt, Wellenform, Dauer und die Knöpfe ■ ✕ haben Platz.</summary>
+    const int ListeningWidth = 276;
     /// <summary>Platz für den ✕-Knopf beim Schreiben.</summary>
-    const int CancelSpace = 36;
+    const int CancelSpace = 34;
+    /// <summary>Zahl der Pegelbalken (symmetrisch: der neueste Pegel in der Mitte, ältere wandern nach außen).</summary>
+    internal const int Bars = 20;
+    /// <summary>Rand ums Glas für den weichen Schatten (nur mit Compositor – sonst wäre er schwarz).</summary>
+    const double ShadowMargin = 14;
 
     /// <summary>■ geklickt: Aufnahme beenden und Text einfügen. Kommt auf dem Thread der Leiste.</summary>
     public event Action? StopClicked;
@@ -28,7 +33,7 @@ sealed class Overlay : IDisposable
     /// <summary>Lage der Knöpfe in der Leiste (x, y, Durchmesser); Durchmesser 0 = kein Knopf.</summary>
     internal static ((double X, double Y, double D) Stop, (double X, double Y, double D) Cancel) Buttons(Phase p, int w, int h, double s)
     {
-        double d = 26 * s, y = (h - d) / 2;
+        double d = 24 * s, y = (h - d) / 2;
         var cancel = p is Phase.Listening or Phase.Processing ? (w - d - 8 * s, y, d) : (0, 0, 0);
         var stop = p == Phase.Listening ? (cancel.Item1 - d - 6 * s, y, d) : (0, 0, 0);
         return (stop, cancel);
@@ -46,7 +51,11 @@ sealed class Overlay : IDisposable
     bool handsFree, command;
     double startedAt, hideAt = double.MaxValue;
     readonly float[] levels = new float[30];
+    readonly LevelMeter meter = new();
     int levelIndex;
+    /// <summary>Angezeigte Balkenhöhen (0…1), gleiten mit ~60 Bildern/s zum Ziel – nichts springt.</summary>
+    readonly float[] shown = new float[Bars];
+    double lastFrame;
     readonly Stopwatch clock = Stopwatch.StartNew();
     readonly AutoResetEvent wake = new(false);
     volatile bool disposed, dead;
@@ -90,7 +99,7 @@ sealed class Overlay : IDisposable
     {
         lock (gate)
         {
-            if (phase != Phase.Listening) { Array.Clear(levels); startedAt = Now; }
+            if (phase != Phase.Listening) { Array.Clear(levels); Array.Clear(shown); meter.Reset(); startedAt = Now; }
             this.handsFree = handsFree;
             this.command = command;
             Set(Phase.Listening, "", double.MaxValue);
@@ -101,7 +110,7 @@ sealed class Overlay : IDisposable
     {
         lock (gate)
         {
-            levels[levelIndex] = level;
+            levels[levelIndex] = meter.Next(level);
             levelIndex = (levelIndex + 1) % levels.Length;
         }
     }
@@ -153,7 +162,7 @@ sealed class Overlay : IDisposable
             {
                 if (Now >= hideAt) { phase = ShowWhenIdle ? Phase.Idle : Phase.Hidden; message = ""; hideAt = double.MaxValue; }
                 p = phase;
-                wait = p is Phase.Listening or Phase.Processing ? 0.033 : hideAt == double.MaxValue ? -1 : Math.Max(0.01, hideAt - Now);
+                wait = p is Phase.Listening or Phase.Processing ? 0.016 : hideAt == double.MaxValue ? -1 : Math.Max(0.01, hideAt - Now);
             }
             try { Render(); }
             catch (Exception e) { Log.Write("Flow-Leiste: " + e.Message); }
@@ -342,6 +351,15 @@ sealed class Overlay : IDisposable
         double s = scale;
         const string font = "Sans";
         double fontSize = 13 * s;
+        // Balken weich zum Ziel gleiten lassen (Zeitkonstante ~60 ms)
+        var target = new float[Bars];
+        BarTargets(lv, target);
+        double now = Now, dt = Math.Clamp(now - lastFrame, 0, 0.1);
+        lastFrame = now;
+        float k = (float)(1 - Math.Exp(-dt * 16));
+        for (int i = 0; i < Bars; i++) shown[i] += (target[i] - shown[i]) * k;
+        var bars = (float[])shown.Clone();
+        double m = Composited ? Math.Round(ShadowMargin * s) : 0;
         msg = Fit(msg, 500 * s, font, fontSize);
         int h = (int)Math.Round(40 * s);
         int w = p switch
@@ -352,32 +370,53 @@ sealed class Overlay : IDisposable
             _ => (int)Math.Min(560 * s, 58 * s + TextWidth(msg, font, fontSize)),
         };
         if (p == Phase.Idle) h = (int)(10 * s);
-        (stopBtn, cancelBtn) = Buttons(p, w, h, s);
+        var (sb, cb) = Buttons(p, w, h, s);
+        // Lage im Fenster (mit Schattenrand)
+        stopBtn = sb.D > 0 ? (sb.X + m, sb.Y + m, sb.D) : sb;
+        cancelBtn = cb.D > 0 ? (cb.X + m, cb.Y + m, cb.D) : cb;
         var rects = new List<short>();
         foreach (var b in new[] { stopBtn, cancelBtn })
             if (b.D > 0) rects.AddRange(new[] { (short)b.X, (short)b.Y, (short)Math.Ceiling(b.D), (short)Math.Ceiling(b.D) });
         SetInputShape(rects.ToArray());
         PollClicks();
         var (mx, my, mw, mh, _) = PrimaryMonitor();
-        int x = mx + (mw - w) / 2, y = my + mh - h - (int)(28 * s);
-        if (Bounds != (x, y, w, h))
+        int mi = (int)m, ww = w + 2 * mi, wh = h + 2 * mi;
+        int x = mx + (mw - w) / 2 - mi, y = my + mh - h - (int)(28 * s) - mi;
+        if (Bounds != (x, y, ww, wh))
         {
-            X.XMoveResizeWindow(dpy, win, x, y, (uint)w, (uint)h);
-            Cairo.cairo_xlib_surface_set_size(surface, w, h);
-            Bounds = (x, y, w, h);
+            X.XMoveResizeWindow(dpy, win, x, y, (uint)ww, (uint)wh);
+            Cairo.cairo_xlib_surface_set_size(surface, ww, wh);
+            Bounds = (x, y, ww, wh);
         }
         if (!mapped) { X.XMapRaised(dpy, win); mapped = true; }
         else X.XRaiseWindow(dpy, win);
 
         var cr = Cairo.cairo_create(surface);
-        try { Draw(cr, p, msg, hf, cmd, since, lv, w, h, s, font, fontSize); }
+        try { Draw(cr, p, msg, hf, cmd, since, bars, w, h, s, font, fontSize, m); }
         finally { Cairo.cairo_destroy(cr); }
         Cairo.cairo_surface_flush(surface);
         X.XFlush(dpy);
     }
 
-    /// <summary>Zeichnet die Leiste. Statisch und ohne X11, damit der Selbsttest dasselbe Bild als PNG prüfen kann.</summary>
-    internal void Draw(IntPtr cr, Phase p, string msg, bool hf, bool cmd, double since, float[] lv, int w, int h, double s, string font, double fontSize)
+    /// <summary>Ziele der Balken aus dem Pegelverlauf (älteste … neueste): der neueste Pegel in der Mitte,
+    /// ältere wandern symmetrisch nach außen – ruhig wie eine Welle, statt eines Laufbands.</summary>
+    internal static void BarTargets(float[] history, float[] dst)
+    {
+        if (history.Length == 0) { Array.Clear(dst); return; }
+        double mid = (dst.Length - 1) / 2.0;
+        for (int i = 0; i < dst.Length; i++)
+        {
+            int age = Math.Min((int)Math.Abs(i - mid), history.Length - 1);
+            // Mit dem Nachbarn mischen – weicher Verlauf statt Zacken
+            float a = history[history.Length - 1 - age];
+            float b = history[history.Length - 1 - Math.Min(age + 1, history.Length - 1)];
+            dst[i] = Math.Clamp(0.65f * a + 0.35f * b, 0f, 1f);
+        }
+    }
+
+    /// <summary>Zeichnet die Leiste. Ohne X11, damit der Selbsttest dasselbe Bild als PNG prüfen kann.
+    /// w/h = Glas, m = Rand für den Schatten rundherum (Fläche also w+2m × h+2m).</summary>
+    internal void Draw(IntPtr cr, Phase p, string msg, bool hf, bool cmd, double since, float[] bars, int w, int h, double s, string font, double fontSize, double m = 0)
     {
         double t = Now;
         // Doppelt gepuffert: erst fertig malen, dann in einem Rutsch auf das Fenster
@@ -386,55 +425,74 @@ sealed class Overlay : IDisposable
         Cairo.cairo_set_source_rgba(cr, 0, 0, 0, 0);
         Cairo.cairo_paint(cr);
         Cairo.cairo_set_operator(cr, Cairo.OPERATOR_OVER);
-        // Dunkles Glas: oben etwas heller, feiner heller Rand oben, dunkler unten
-        double alpha = p == Phase.Idle ? 0.6 : 0.94;
+        // Weicher Schatten: viele leicht größere, fast durchsichtige Pillen, etwas nach unten versetzt
+        if (m > 0 && p != Phase.Idle)
+        {
+            int steps = (int)m;
+            for (int k = steps; k >= 1; k--)
+            {
+                double f = 1 - (double)k / (steps + 1);
+                Pill(cr, m - k, m - k + 3 * s, w + 2 * k, h + 2 * k);
+                Cairo.cairo_set_source_rgba(cr, 0, 0, 0, 0.055 * f * f);
+                Cairo.cairo_fill(cr);
+            }
+        }
+        Cairo.cairo_translate(cr, m, m);
+        // Dunkles Glas mit feinem hellem Rand (weiß 10 %)
+        double alpha = p == Phase.Idle ? 0.6 : 0.93;
         Pill(cr, 0.5, 0.5, w - 1, h - 1);
         var bg = Cairo.cairo_pattern_create_linear(0, 0, 0, h);
-        Cairo.cairo_pattern_add_color_stop_rgba(bg, 0, 34 / 255.0, 34 / 255.0, 42 / 255.0, alpha);
-        Cairo.cairo_pattern_add_color_stop_rgba(bg, 1, 12 / 255.0, 12 / 255.0, 16 / 255.0, alpha);
+        Cairo.cairo_pattern_add_color_stop_rgba(bg, 0, 30 / 255.0, 30 / 255.0, 36 / 255.0, alpha);
+        Cairo.cairo_pattern_add_color_stop_rgba(bg, 1, 14 / 255.0, 14 / 255.0, 18 / 255.0, alpha);
         Cairo.cairo_set_source(cr, bg);
         Cairo.cairo_fill_preserve(cr);
         Cairo.cairo_pattern_destroy(bg);
-        var rim = Cairo.cairo_pattern_create_linear(0, 0, 0, h);
-        Cairo.cairo_pattern_add_color_stop_rgba(rim, 0, 1, 1, 1, 0.28);
-        Cairo.cairo_pattern_add_color_stop_rgba(rim, 1, 1, 1, 1, 0.07);
-        Cairo.cairo_set_source(cr, rim);
+        Cairo.cairo_set_source_rgba(cr, 1, 1, 1, p == Phase.Idle ? 0.14 : 0.10);
         Cairo.cairo_set_line_width(cr, 1);
         Cairo.cairo_stroke(cr);
-        Cairo.cairo_pattern_destroy(rim);
 
         double cy = h / 2.0, left = 16 * s;
-        var (ar, ag, ab) = cmd ? (184 / 255.0, 153 / 255.0, 1.0) : (1.0, 77 / 255.0, 69 / 255.0);
-        Cairo.cairo_select_font_face(cr, font, 0, 1 /* bold */);
+        var (ar, ag, ab) = cmd ? (184 / 255.0, 153 / 255.0, 1.0) : (1.0, 69 / 255.0, 58 / 255.0);
+        Cairo.cairo_select_font_face(cr, font, 0, 0);
         Cairo.cairo_set_font_size(cr, fontSize);
         switch (p)
         {
             case Phase.Listening:
             {
-                // Punkt (rot) bzw. violett im Command Mode, mit Ring, der sich ausbreitet und verblasst
-                double ph = t * 0.9 % 1.0;
-                Cairo.cairo_set_source_rgba(cr, ar, ag, ab, (1 - ph) * 0.45);
-                Cairo.cairo_arc(cr, left + 4 * s, cy, 4 * s + ph * 6 * s, 0, 2 * Math.PI);
+                // Aufnahme-Punkt (rot, im Command Mode violett) mit sanft auslaufendem Ring – die einzige Akzentfarbe
+                double ph = t * 0.8 % 1.0, dx = left + 4 * s;
+                Cairo.cairo_set_source_rgba(cr, ar, ag, ab, (1 - ph) * 0.28);
+                Cairo.cairo_arc(cr, dx, cy, 4 * s + ph * 5 * s, 0, 2 * Math.PI);
                 Cairo.cairo_fill(cr);
                 Cairo.cairo_set_source_rgba(cr, ar, ag, ab, 1);
-                Cairo.cairo_arc(cr, left + 4 * s, cy, 4 * s, 0, 2 * Math.PI);
+                Cairo.cairo_arc(cr, dx, cy, 4 * s, 0, 2 * Math.PI);
                 Cairo.cairo_fill(cr);
-                // Wellenform: abgerundete Balken, lauter = heller
-                double bx = left + 22 * s, bw = 2.6 * s, gap = 2.2 * s, maxH = h - 18 * s;
-                var (tr, tg, tb) = cmd ? (184 / 255.0, 153 / 255.0, 1.0) : (1.0, 1.0, 1.0);
-                for (int i = 0; i < lv.Length; i++)
+                // Wellenform: breite, runde Balken, Mitte höher gewichtet; in der Stille eine ruhig atmende Linie
+                double bw = 3 * s, gap = 2.5 * s, minH = 3 * s, maxH = h - 16 * s;
+                // Dauer rechts vor den Knöpfen; Platz fürs Schloss ist immer reserviert (nichts verrutscht beim Umschalten)
+                string label = $"{(int)since / 60}:{(int)since % 60:00}";
+                var (stop, _) = Buttons(p, w, h, s);
+                double lw = DigitsWidth(cr, label);
+                double lx = stop.X - lw - 10 * s;
+                // Wellenform mittig zwischen Punkt und Schloss
+                double waveW = bars.Length * bw + (bars.Length - 1) * gap;
+                double regionL = left + 16 * s, regionR = lx - 26 * s;
+                double bx = regionL + Math.Max(0, (regionR - regionL - waveW) / 2), mid = (bars.Length - 1) / 2.0;
+                var (tr, tg, tb) = cmd ? (200 / 255.0, 180 / 255.0, 1.0) : (1.0, 1.0, 1.0);
+                Cairo.cairo_set_source_rgba(cr, tr, tg, tb, 0.9);
+                for (int i = 0; i < bars.Length; i++)
                 {
-                    double v = Math.Clamp(lv[i], 0, 1);
-                    double bh = Math.Max(3 * s, Math.Pow(v, 0.8) * maxH);
-                    Cairo.cairo_set_source_rgba(cr, tr, tg, tb, 0.47 + 0.53 * v);
+                    double d = Math.Abs(i - mid) / Math.Max(1, mid);
+                    double env = 0.45 + 0.55 * Math.Cos(d * Math.PI / 2);
+                    double v = Math.Clamp(bars[i], 0, 1);
+                    double breath = 1.2 * s * (0.5 + 0.5 * Math.Sin(t * 2.4 - d * 3)) * (1 - v);
+                    double bh = minH + breath + v * env * (maxH - minH);
                     Pill(cr, bx + i * (bw + gap), cy - bh / 2, bw, bh);
                     Cairo.cairo_fill(cr);
                 }
-                // Dauer oder „frei“ (freihändig)
-                string label = hf && since < 3 ? "frei" : $"{(int)since / 60}:{(int)since % 60:00}";
-                double lw = TextWidth(cr, label);
-                var (stop, _) = Buttons(p, w, h, s);
-                Text(cr, label, stop.X - lw - 8 * s, cy, 1, 1, 1, 0.66);
+                // Dauer (gleich breite Ziffern), freihändig mit kleinem Schloss davor
+                Digits(cr, label, lx, cy, 1, 1, 1, 0.6);
+                if (hf) Lock(cr, lx - 13 * s, cy, s, 0.6);
                 DrawButtons(cr, p, w, h, s);
                 break;
             }
@@ -442,13 +500,13 @@ sealed class Overlay : IDisposable
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    double a = 0.35 + 0.65 * Math.Max(0, Math.Sin(t * 5 - i * 0.7));
+                    double a = Math.Max(0, Math.Sin(t * 6 - i * 0.8));
                     // Weiß beim Schreiben (Rot heißt „nimmt auf“), violett im Command Mode
-                    if (cmd) Cairo.cairo_set_source_rgba(cr, ar, ag, ab, a); else Cairo.cairo_set_source_rgba(cr, 1, 1, 1, a);
-                    Cairo.cairo_arc(cr, left + 3 * s + i * 9 * s, cy, 3 * s, 0, 2 * Math.PI);
+                    if (cmd) Cairo.cairo_set_source_rgba(cr, ar, ag, ab, 0.5 + 0.5 * a); else Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.45 + 0.5 * a);
+                    Cairo.cairo_arc(cr, left + 3 * s + i * 8.5 * s, cy - 2 * s * a, 2.6 * s, 0, 2 * Math.PI);
                     Cairo.cairo_fill(cr);
                 }
-                Text(cr, msg, left + 32 * s, cy, 1, 1, 1, 1);
+                Text(cr, msg, left + 32 * s, cy, 1, 1, 1, 0.92);
                 DrawButtons(cr, p, w, h, s);
                 break;
             }
@@ -456,27 +514,27 @@ sealed class Overlay : IDisposable
             case Phase.Error:
             {
                 bool ok = p == Phase.Done;
-                Cairo.cairo_set_source_rgba(cr, ok ? 52 / 255.0 : 1, ok ? 199 / 255.0 : 159 / 255.0, ok ? 89 / 255.0 : 10 / 255.0, 1);
-                Cairo.cairo_arc(cr, left + 9 * s, cy, 9 * s, 0, 2 * Math.PI);
+                Cairo.cairo_set_source_rgba(cr, ok ? 48 / 255.0 : 1, ok ? 209 / 255.0 : 166 / 255.0, ok ? 88 / 255.0 : 10 / 255.0, 1);
+                Cairo.cairo_arc(cr, left + 8 * s, cy, 8 * s, 0, 2 * Math.PI);
                 Cairo.cairo_fill(cr);
-                Cairo.cairo_set_source_rgba(cr, 0, 0, 0, 1);
-                Cairo.cairo_set_line_width(cr, 2.2 * s);
+                Cairo.cairo_set_source_rgba(cr, ok ? 1 : 0.1, ok ? 1 : 0.08, ok ? 1 : 0.02, 1);
+                Cairo.cairo_set_line_width(cr, 1.9 * s);
                 Cairo.cairo_set_line_cap(cr, 1 /* round */);
                 if (ok)
                 {
-                    Cairo.cairo_move_to(cr, left + 5 * s, cy);
-                    Cairo.cairo_line_to(cr, left + 8 * s, cy + 3.5 * s);
-                    Cairo.cairo_line_to(cr, left + 13 * s, cy - 3.5 * s);
+                    Cairo.cairo_move_to(cr, left + 4.6 * s, cy + 0.2 * s);
+                    Cairo.cairo_line_to(cr, left + 7.2 * s, cy + 2.8 * s);
+                    Cairo.cairo_line_to(cr, left + 11.6 * s, cy - 2.8 * s);
                 }
                 else
                 {
-                    Cairo.cairo_move_to(cr, left + 9 * s, cy - 5 * s);
-                    Cairo.cairo_line_to(cr, left + 9 * s, cy + 1 * s);
-                    Cairo.cairo_move_to(cr, left + 9 * s, cy + 4.5 * s);
-                    Cairo.cairo_line_to(cr, left + 9 * s, cy + 4.6 * s);
+                    Cairo.cairo_move_to(cr, left + 8 * s, cy - 4.2 * s);
+                    Cairo.cairo_line_to(cr, left + 8 * s, cy + 0.8 * s);
+                    Cairo.cairo_move_to(cr, left + 8 * s, cy + 3.8 * s);
+                    Cairo.cairo_line_to(cr, left + 8 * s, cy + 3.9 * s);
                 }
                 Cairo.cairo_stroke(cr);
-                Text(cr, msg, left + 28 * s, cy, 1, 1, 1, 1);
+                Text(cr, msg, left + 26 * s, cy, 1, 1, 1, 0.92);
                 break;
             }
         }
@@ -485,20 +543,19 @@ sealed class Overlay : IDisposable
         Cairo.cairo_paint(cr);
     }
 
-    /// <summary>■ (Stopp) und ✕ (Abbrechen) als runde Knöpfe.</summary>
+    /// <summary>■ (Stopp) und ✕ (Abbrechen) als dezente runde Knöpfe (weiß 12 %), Stopp als abgerundetes Quadrat.</summary>
     static void DrawButtons(IntPtr cr, Phase p, int w, int h, double s)
     {
         var (stop, cancel) = Buttons(p, w, h, s);
         if (stop.D > 0)
         {
-            // Stopp ist der Hauptknopf: rot wie die Aufnahme
-            Cairo.cairo_set_source_rgba(cr, 1, 77 / 255.0, 69 / 255.0, 0.88);
+            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
             Cairo.cairo_arc(cr, stop.X + stop.D / 2, stop.Y + stop.D / 2, stop.D / 2, 0, 2 * Math.PI);
             Cairo.cairo_fill(cr);
-            double q = 9 * s;
-            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 1);
+            double q = 8 * s;
+            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.95);
             Cairo.cairo_new_path(cr);
-            double r = 2 * s, x0 = stop.X + (stop.D - q) / 2, y0 = stop.Y + (stop.D - q) / 2;
+            double r = 1.8 * s, x0 = stop.X + (stop.D - q) / 2, y0 = stop.Y + (stop.D - q) / 2;
             Cairo.cairo_arc(cr, x0 + q - r, y0 + r, r, -Math.PI / 2, 0);
             Cairo.cairo_arc(cr, x0 + q - r, y0 + q - r, r, 0, Math.PI / 2);
             Cairo.cairo_arc(cr, x0 + r, y0 + q - r, r, Math.PI / 2, Math.PI);
@@ -508,12 +565,12 @@ sealed class Overlay : IDisposable
         }
         if (cancel.D > 0)
         {
-            double cx = cancel.X + cancel.D / 2, cyy = cancel.Y + cancel.D / 2, a = 4.2 * s;
-            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.18);
+            double cx = cancel.X + cancel.D / 2, cyy = cancel.Y + cancel.D / 2, a = 3.6 * s;
+            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.12);
             Cairo.cairo_arc(cr, cx, cyy, cancel.D / 2, 0, 2 * Math.PI);
             Cairo.cairo_fill(cr);
-            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.92);
-            Cairo.cairo_set_line_width(cr, 2 * s);
+            Cairo.cairo_set_source_rgba(cr, 1, 1, 1, 0.85);
+            Cairo.cairo_set_line_width(cr, 1.7 * s);
             Cairo.cairo_set_line_cap(cr, 1 /* round */);
             Cairo.cairo_move_to(cr, cx - a, cyy - a);
             Cairo.cairo_line_to(cr, cx + a, cyy + a);
@@ -521,6 +578,59 @@ sealed class Overlay : IDisposable
             Cairo.cairo_line_to(cr, cx + a, cyy - a);
             Cairo.cairo_stroke(cr);
         }
+    }
+
+    /// <summary>Kleines Schloss (freihändig): Bügel + Körper, links bei x, mittig zu cy.</summary>
+    static void Lock(IntPtr cr, double x, double cy, double s, double a)
+    {
+        Cairo.cairo_set_source_rgba(cr, 1, 1, 1, a);
+        Cairo.cairo_set_line_width(cr, 1.4 * s);
+        Cairo.cairo_new_path(cr);
+        Cairo.cairo_arc(cr, x + 4 * s, cy - 1.2 * s, 2.4 * s, Math.PI, 2 * Math.PI);
+        Cairo.cairo_stroke(cr);
+        Cairo.cairo_new_path(cr);
+        double bx = x + 0.6 * s, by = cy - 1.2 * s, bw = 6.8 * s, bh = 5.4 * s, r = 1.2 * s;
+        Cairo.cairo_arc(cr, bx + bw - r, by + r, r, -Math.PI / 2, 0);
+        Cairo.cairo_arc(cr, bx + bw - r, by + bh - r, r, 0, Math.PI / 2);
+        Cairo.cairo_arc(cr, bx + r, by + bh - r, r, Math.PI / 2, Math.PI);
+        Cairo.cairo_arc(cr, bx + r, by + r, r, Math.PI, 3 * Math.PI / 2);
+        Cairo.cairo_close_path(cr);
+        Cairo.cairo_fill(cr);
+    }
+
+    /// <summary>Zahl mit gleich breiten Ziffern (die Zeit springt nicht hin und her).</summary>
+    static void Digits(IntPtr cr, string text, double x, double cy, double r, double g, double b, double a)
+    {
+        double cell = DigitCell(cr);
+        Cairo.cairo_text_extents(cr, "0", out var ext);
+        Cairo.cairo_set_source_rgba(cr, r, g, b, a);
+        foreach (char c in text)
+        {
+            string ch = c.ToString();
+            Cairo.cairo_text_extents(cr, ch, out var ce);
+            double cw = char.IsDigit(c) ? cell : ce.x_advance;
+            Cairo.cairo_move_to(cr, x + (cw - ce.x_advance) / 2, cy - ext.y_bearing - ext.height / 2);
+            Cairo.cairo_show_text(cr, ch);
+            x += cw;
+        }
+    }
+
+    static double DigitCell(IntPtr cr)
+    {
+        double cell = 0;
+        for (char c = '0'; c <= '9'; c++) { Cairo.cairo_text_extents(cr, c.ToString(), out var e); cell = Math.Max(cell, e.x_advance); }
+        return cell;
+    }
+
+    static double DigitsWidth(IntPtr cr, string text)
+    {
+        double cell = DigitCell(cr), w = 0;
+        foreach (char c in text)
+        {
+            if (char.IsDigit(c)) w += cell;
+            else { Cairo.cairo_text_extents(cr, c.ToString(), out var e); w += e.x_advance; }
+        }
+        return w;
     }
 
     /// <summary>Abgerundetes Rechteck mit Radius = halbe kurze Seite – waagrecht die Leiste, senkrecht die Pegelbalken.</summary>
@@ -569,7 +679,7 @@ sealed class Overlay : IDisposable
         var cr = Cairo.cairo_create(img);
         try
         {
-            Cairo.cairo_select_font_face(cr, font, 0, 1);
+            Cairo.cairo_select_font_face(cr, font, 0, 0);
             Cairo.cairo_set_font_size(cr, size);
             return TextWidth(cr, text);
         }
@@ -577,7 +687,7 @@ sealed class Overlay : IDisposable
     }
 
     /// <summary>Selbsttest: einen Zustand ohne Bildschirm als PNG zeichnen.</summary>
-    public static bool RenderPng(string path, Phase p, string msg, bool command = false)
+    public static bool RenderPng(string path, Phase p, string msg, bool command = false, bool handsFree = false)
     {
         var o = new Overlay();
         const string font = "Sans";
@@ -590,12 +700,16 @@ sealed class Overlay : IDisposable
             Phase.Processing => (int)Math.Min(560, 58 + TextWidth(msg, font, fontSize) + CancelSpace),
             _ => (int)Math.Min(560, 58 + TextWidth(msg, font, fontSize)),
         };
-        var lv = Enumerable.Range(0, 30).Select(i => (float)(0.25 + 0.6 * Math.Abs(Math.Sin(i * 0.55)))).ToArray();
-        var img = Cairo.cairo_image_surface_create(0 /* ARGB32 */, w, h);
+        // Gesprochener Satz: Pegel wie aus dem LevelMeter (laut/leise im Wechsel)
+        var history = Enumerable.Range(0, 30).Select(i => (float)Math.Clamp(0.35 + 0.55 * Math.Sin(i * 0.9) * Math.Sin(i * 0.37 + 1), 0, 1)).ToArray();
+        var bars = new float[Bars];
+        BarTargets(history, bars);
+        double m = ShadowMargin;
+        var img = Cairo.cairo_image_surface_create(0 /* ARGB32 */, w + 2 * (int)m, h + 2 * (int)m);
         var cr = Cairo.cairo_create(img);
         try
         {
-            o.Draw(cr, p, msg, false, command, 7.4, lv, w, h, s, font, fontSize);
+            o.Draw(cr, p, msg, handsFree, command, 7.4, bars, w, h, s, font, fontSize, m);
             Cairo.cairo_surface_flush(img);
             return Cairo.cairo_surface_write_to_png(img, path) == 0;
         }
@@ -729,6 +843,7 @@ sealed class Overlay : IDisposable
         [DllImport(Lib)] public static extern void cairo_set_operator(IntPtr cr, int op);
         [DllImport(Lib)] public static extern void cairo_set_source_rgba(IntPtr cr, double r, double g, double b, double a);
         [DllImport(Lib)] public static extern void cairo_paint(IntPtr cr);
+        [DllImport(Lib)] public static extern void cairo_translate(IntPtr cr, double tx, double ty);
         [DllImport(Lib)] public static extern void cairo_new_path(IntPtr cr);
         [DllImport(Lib)] public static extern void cairo_close_path(IntPtr cr);
         [DllImport(Lib)] public static extern void cairo_arc(IntPtr cr, double xc, double yc, double r, double a1, double a2);

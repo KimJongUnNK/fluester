@@ -3,9 +3,9 @@ name: Windows & Linux
 on:
   push:
     branches: [main]
-    paths: ["dotnet/**", "windows/**", "linux/**", "scripts/**", "Fluester.sln", ".github/workflows/dotnet.yml"]
+    paths: ["dotnet/**", "windows/**", "linux/**", "rust/**", "scripts/**", "Fluester.sln", ".github/workflows/dotnet.yml"]
   pull_request:
-    paths: ["dotnet/**", "windows/**", "linux/**", "scripts/**", "Fluester.sln", ".github/workflows/dotnet.yml"]
+    paths: ["dotnet/**", "windows/**", "linux/**", "rust/**", "scripts/**", "Fluester.sln", ".github/workflows/dotnet.yml"]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -24,8 +24,51 @@ env:
   BASE_MODEL: https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin
 
 jobs:
+  # Einstellungs-Oberfläche (Rust) für Linux. Ubuntu 22.04 → läuft auch auf Systemen mit älterer glibc.
+  ui-linux:
+    name: Linux – Oberfläche (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/fluester-ui/target
+          key: rust-ui-release-${{ runner.os }}-${{ matrix.arch }}-22.04-${{ hashFiles('rust/fluester-ui/Cargo.lock') }}
+          restore-keys: rust-ui-release-${{ runner.os }}-${{ matrix.arch }}-22.04-
+      - name: Bauen
+        working-directory: rust/fluester-ui
+        run: |
+          cargo build --release --locked
+          file target/release/fluester-ui
+          objdump -T target/release/fluester-ui | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fluester-ui-linux-${{ matrix.arch }}
+          path: rust/fluester-ui/target/release/fluester-ui
+          if-no-files-found: error
+          retention-days: 3
+
   linux:
     name: Linux – Tests, Pakete, Selbsttest
+    needs: ui-linux
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -37,11 +80,22 @@ jobs:
       - name: Tests (gemeinsame Logik)
         run: dotnet test dotnet/Fluester.Core.Tests -c Release
 
-      - name: Pakete bauen (x64 + arm64)
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fluester-ui-linux-*
+          path: ${{ runner.temp }}/ui
+
+      - name: Pakete bauen (x64 + arm64, mit Oberfläche)
         run: |
-          scripts/package-dotnet.sh linux-x64 "${{ inputs.version || format('0.0.{0}', github.run_number) }}" dist
-          scripts/package-dotnet.sh linux-arm64 "${{ inputs.version || format('0.0.{0}', github.run_number) }}" dist
-          file dist/linux-arm64/fluester
+          UI="$RUNNER_TEMP/ui"
+          scripts/package-dotnet.sh linux-x64 "${{ inputs.version || format('0.0.{0}', github.run_number) }}" dist "$UI/fluester-ui-linux-x64/fluester-ui"
+          scripts/package-dotnet.sh linux-arm64 "${{ inputs.version || format('0.0.{0}', github.run_number) }}" dist "$UI/fluester-ui-linux-arm64/fluester-ui"
+          file dist/linux-arm64/fluester dist/linux-arm64/fluester-ui dist/linux-x64/fluester-ui
+          file dist/linux-arm64/fluester-ui | grep -q aarch64
+          file dist/linux-x64/fluester-ui | grep -q x86-64
+          for a in x64 arm64; do
+            tar -tvzf "dist/Fluester-Linux-$a.tar.gz" | grep -E ' \./fluester-ui$' | grep -q '^-rwx' || { echo "fluester-ui fehlt/nicht ausführbar in $a"; exit 1; }
+          done
 
       - name: Testumgebung (uinput, Xvfb, Zwischenablage, Sprache, Modell, GTK 4 + libadwaita)
         run: |
@@ -217,6 +271,7 @@ jobs:
       - name: Installer testen
         run: |
           FLUESTER_TARBALL=dist/Fluester-Linux-x64.tar.gz FLUESTER_NO_SETUP=1 bash scripts/install.sh
+          test -x ~/.local/share/fluester/app/fluester-ui
           ~/.local/bin/fluester version
           ~/.local/bin/fluester help | head -3
           test -f ~/.local/share/applications/io.github.kimjongunnk.Fluester.desktop
@@ -245,9 +300,36 @@ jobs:
       - name: Tests (gemeinsame Logik)
         run: dotnet test dotnet/Fluester.Core.Tests -c Release
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/fluester-ui/target
+          key: rust-ui-release-${{ runner.os }}-x64-static-${{ hashFiles('rust/fluester-ui/Cargo.lock') }}
+          restore-keys: rust-ui-release-${{ runner.os }}-x64-static-
+
+      - name: Oberfläche bauen (Rust, ohne Abhängigkeit von der VC-Laufzeit)
+        shell: bash
+        working-directory: rust/fluester-ui
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          cargo build --release --locked
+          ls -la target/release/fluester-ui.exe
+
       - name: Paket bauen
         shell: pwsh
-        run: ./scripts/package-windows.ps1 -Version "${{ inputs.version || format('0.0.{0}', github.run_number) }}" -Out dist
+        run: |
+          ./scripts/package-windows.ps1 -Version "${{ inputs.version || format('0.0.{0}', github.run_number) }}" -Out dist -UiBin rust/fluester-ui/target/release/fluester-ui.exe
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $z = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path dist/Fluester-Windows-x64.zip))
+          $has = $z.Entries | Where-Object { $_.FullName -eq 'fluester-ui.exe' }
+          $z.Dispose()
+          if (-not $has) { throw 'fluester-ui.exe fehlt im Paket' }
 
       - name: Modell und Testaudio
         shell: pwsh
@@ -278,6 +360,7 @@ jobs:
           & .\scripts\install.ps1
           $exe = Join-Path $env:LOCALAPPDATA 'Programs\Fluester\Fluester.exe'
           if (-not (Test-Path $exe)) { throw 'nicht installiert' }
+          if (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Fluester\fluester-ui.exe'))) { throw 'fluester-ui.exe nicht installiert' }
           if (-not (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fluester')) { throw 'kein Eintrag unter Apps' }
           Start-Process $exe -ArgumentList '--background'
           Start-Sleep -Seconds 8

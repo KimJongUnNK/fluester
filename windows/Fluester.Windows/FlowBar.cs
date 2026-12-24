@@ -1,3 +1,4 @@
+using Fluester.Core;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -27,8 +28,16 @@ sealed class FlowBar : System.Windows.Forms.Form
     bool handsFree, command;
     readonly float[] levels = new float[30];
     int levelIndex;
+    readonly LevelMeter meter = new();
+    /// <summary>Zahl der Pegelbalken: der neueste Pegel in der Mitte, ältere wandern symmetrisch nach außen.</summary>
+    const int Bars = 20;
+    /// <summary>Angezeigte Balkenhöhen (0…1), gleiten mit ~60 Bildern/s zum Ziel – nichts springt.</summary>
+    readonly float[] shown = new float[Bars];
+    double lastFrame;
+    /// <summary>Rand ums Glas für den weichen Schatten (Fensterkoordinaten = Glas + margin).</summary>
+    float margin;
     double startedAt;
-    readonly System.Windows.Forms.Timer anim = new() { Interval = 33 };
+    readonly System.Windows.Forms.Timer anim = new() { Interval = 16 };
     readonly System.Windows.Forms.Timer hide = new();
     public bool ShowWhenIdle { get; set; }
 
@@ -63,14 +72,14 @@ sealed class FlowBar : System.Windows.Forms.Form
                 return;
             case WM_MOUSEMOVE:
             {
-                var p = ClientPoint(m.LParam);
+                var p = GlassPoint(m.LParam);
                 bool over = stopRect.Contains(p) || cancelRect.Contains(p);
                 System.Windows.Forms.Cursor.Current = over ? System.Windows.Forms.Cursors.Hand : System.Windows.Forms.Cursors.Default;
                 break;
             }
             case WM_LBUTTONUP:
             {
-                var p = ClientPoint(m.LParam);
+                var p = GlassPoint(m.LParam);
                 if (stopRect.Contains(p)) StopClicked?.Invoke();
                 else if (cancelRect.Contains(p)) CancelClicked?.Invoke();
                 return;
@@ -79,10 +88,11 @@ sealed class FlowBar : System.Windows.Forms.Form
         base.WndProc(ref m);
     }
 
-    static PointF ClientPoint(IntPtr lParam)
+    /// <summary>Mausposition relativ zum Glas (das Fenster hat rundherum einen Schattenrand).</summary>
+    PointF GlassPoint(IntPtr lParam)
     {
         long v = lParam.ToInt64();
-        return new PointF((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF));
+        return new PointF((short)(v & 0xFFFF) - margin, (short)((v >> 16) & 0xFFFF) - margin);
     }
 
     protected override System.Windows.Forms.CreateParams CreateParams
@@ -104,6 +114,8 @@ sealed class FlowBar : System.Windows.Forms.Form
         if (phase != BarPhase.Listening)
         {
             Array.Clear(levels);
+            Array.Clear(shown);
+            meter.Reset();
             startedAt = KeyboardHook.Clock.Elapsed.TotalSeconds;
         }
         Set(BarPhase.Listening, "");
@@ -111,6 +123,7 @@ sealed class FlowBar : System.Windows.Forms.Form
 
     public void PushLevel(float level)
     {
+        level = meter.Next(level);
         levels[levelIndex] = level;
         levelIndex = (levelIndex + 1) % levels.Length;
     }
@@ -154,23 +167,35 @@ sealed class FlowBar : System.Windows.Forms.Form
     {
         if (!IsHandleCreated) return;
         float s = Dpi;
-        using var font = new Font(FontName, 12.5f * s, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var font = new Font(FontName, 13f * s, FontStyle.Regular, GraphicsUnit.Pixel);
         int h = (int)(40 * s);
         int w = phase switch
         {
             BarPhase.Idle => (int)(56 * s),
-            BarPhase.Listening => (int)(300 * s),
-            BarPhase.Processing => Math.Min((int)(560 * s), (int)(56 * s + MeasureText(message, font) + 36 * s)),
-            _ => Math.Min((int)(560 * s), (int)(56 * s + MeasureText(message, font))),
+            BarPhase.Listening => (int)(276 * s),
+            BarPhase.Processing => Math.Min((int)(560 * s), (int)(58 * s + MeasureText(message, font) + 34 * s)),
+            _ => Math.Min((int)(560 * s), (int)(58 * s + MeasureText(message, font))),
         };
         int idleH = (int)(10 * s);
         if (phase == BarPhase.Idle) h = idleH;
 
-        // Knöpfe rechts: beim Zuhören ■ und ✕, beim Schreiben nur ✕
-        float bd = 26 * s, by = (h - bd) / 2f;
+        // Balken weich zum Ziel gleiten lassen (Zeitkonstante ~60 ms)
+        var history = new float[levels.Length];
+        for (int i = 0; i < history.Length; i++) history[i] = levels[(levelIndex + i) % levels.Length];
+        var target = new float[Bars];
+        BarTargets(history, target);
+        double now = KeyboardHook.Clock.Elapsed.TotalSeconds, dt = Math.Clamp(now - lastFrame, 0, 0.1);
+        lastFrame = now;
+        float k = (float)(1 - Math.Exp(-dt * 16));
+        for (int i = 0; i < Bars; i++) shown[i] += (target[i] - shown[i]) * k;
+
+        // Knöpfe rechts (Glas-Koordinaten): beim Zuhören ■ und ✕, beim Schreiben nur ✕
+        float bd = 24 * s, by = (h - bd) / 2f;
         cancelRect = phase is BarPhase.Listening or BarPhase.Processing ? new RectangleF(w - bd - 8 * s, by, bd, bd) : RectangleF.Empty;
         stopRect = phase == BarPhase.Listening ? new RectangleF(cancelRect.X - bd - 6 * s, by, bd, bd) : RectangleF.Empty;
 
+        int m = (int)(14 * s);
+        margin = m;
         var area = System.Windows.Forms.Screen.FromPoint(System.Windows.Forms.Cursor.Position).WorkingArea;
         int x = area.Left + (area.Width - w) / 2;
         int y = area.Bottom - h - (int)(22 * s);
@@ -179,59 +204,99 @@ sealed class FlowBar : System.Windows.Forms.Form
         var local = new PointF(mouse.X - x, mouse.Y - y);
         hover = stopRect.Contains(local) ? 1 : cancelRect.Contains(local) ? 2 : 0;
 
-        using var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using var bmp = new Bitmap(w + 2 * m, h + 2 * m, PixelFormat.Format32bppArgb);
         using (var g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
             g.Clear(Color.Transparent);
+            // Weicher Schatten: viele leicht größere, fast durchsichtige Pillen, etwas nach unten versetzt
+            if (phase != BarPhase.Idle)
+            {
+                for (int i = m; i >= 1; i--)
+                {
+                    float f = 1 - (float)i / (m + 1);
+                    using var sh = Pill(new RectangleF(m - i, m - i + 3 * s, w + 2 * i, h + 2 * i));
+                    using var sb = new SolidBrush(Color.FromArgb((int)(14 * f * f), 0, 0, 0));
+                    g.FillPath(sb, sh);
+                }
+            }
+            g.TranslateTransform(m, m);
             using var pill = Pill(new RectangleF(0.5f, 0.5f, w - 1, h - 1));
-            // Dunkles Glas: oben etwas heller, feiner heller Rand oben, dunkler unten
-            int alpha = phase == BarPhase.Idle ? 150 : 240;
-            using (var bg = new LinearGradientBrush(new RectangleF(0, 0, w, h), Color.FromArgb(alpha, 34, 34, 42), Color.FromArgb(alpha, 12, 12, 16), 90f))
+            // Dunkles Glas mit feinem hellem Rand (weiß 10 %)
+            int alpha = phase == BarPhase.Idle ? 150 : 238;
+            using (var bg = new LinearGradientBrush(new RectangleF(0, 0, w, h + 1), Color.FromArgb(alpha, 30, 30, 36), Color.FromArgb(alpha, 14, 14, 18), 90f))
                 g.FillPath(bg, pill);
-            using (var border = new LinearGradientBrush(new RectangleF(0, 0, w, h), Color.FromArgb(70, 255, 255, 255), Color.FromArgb(18, 255, 255, 255), 90f))
-            using (var pen = new Pen(border, 1f))
+            using (var pen = new Pen(Color.FromArgb(phase == BarPhase.Idle ? 36 : 26, 255, 255, 255), 1f))
                 g.DrawPath(pen, pill);
             if (phase != BarPhase.Idle) DrawContent(g, w, h, s, font);
         }
-        Blit(bmp, x, y);
+        Blit(bmp, x - m, y - m);
+    }
+
+    /// <summary>Ziele der Balken aus dem Pegelverlauf (älteste … neueste): der neueste Pegel in der Mitte,
+    /// ältere wandern symmetrisch nach außen – ruhig wie eine Welle, statt eines Laufbands.</summary>
+    internal static void BarTargets(float[] history, float[] dst)
+    {
+        if (history.Length == 0) { Array.Clear(dst); return; }
+        double mid = (dst.Length - 1) / 2.0;
+        for (int i = 0; i < dst.Length; i++)
+        {
+            int age = Math.Min((int)Math.Abs(i - mid), history.Length - 1);
+            // Mit dem Nachbarn mischen – weicher Verlauf statt Zacken
+            float a = history[history.Length - 1 - age];
+            float b = history[history.Length - 1 - Math.Min(age + 1, history.Length - 1)];
+            dst[i] = Math.Clamp(0.65f * a + 0.35f * b, 0f, 1f);
+        }
     }
 
     void DrawContent(Graphics g, int w, int h, float s, Font font)
     {
         float cy = h / 2f;
         float left = 16 * s;
-        var accent = command ? Color.FromArgb(184, 153, 255) : Color.FromArgb(255, 77, 69);
+        var accent = command ? Color.FromArgb(184, 153, 255) : Color.FromArgb(255, 69, 58);
         double t = KeyboardHook.Clock.Elapsed.TotalSeconds;
         switch (phase)
         {
             case BarPhase.Listening:
             {
-                // Punkt (rot) bzw. violett im Command Mode, mit Ring, der sich ausbreitet und verblasst
+                // Aufnahme-Punkt (rot, im Command Mode violett) mit sanft auslaufendem Ring – die einzige Akzentfarbe
                 float dotCx = left + 4 * s;
-                double ph = t * 0.9 % 1.0;
-                float ring = (float)(4 * s + ph * 6 * s);
-                using (var rb = new SolidBrush(Color.FromArgb((int)((1 - ph) * 110), accent)))
+                double ph = t * 0.8 % 1.0;
+                float ring = (float)(4 * s + ph * 5 * s);
+                using (var rb = new SolidBrush(Color.FromArgb((int)((1 - ph) * 72), accent)))
                     g.FillEllipse(rb, dotCx - ring, cy - ring, ring * 2, ring * 2);
                 using (var b = new SolidBrush(accent)) g.FillEllipse(b, dotCx - 4 * s, cy - 4 * s, 8 * s, 8 * s);
-                // Wellenform: abgerundete Balken, lauter = heller
-                float bx = left + 22 * s, bw = 2.6f * s, gap = 2.2f * s, maxH = h - 18 * s;
-                var tint = command ? Color.FromArgb(184, 153, 255) : Color.White;
-                for (int i = 0; i < levels.Length; i++)
-                {
-                    float lv = Math.Clamp(levels[(levelIndex + i) % levels.Length], 0f, 1f);
-                    float bh = Math.Max(3 * s, (float)Math.Pow(lv, 0.8) * maxH);
-                    using var bar = new SolidBrush(Color.FromArgb((int)(120 + 135 * lv), tint));
-                    using var path = Pill(new RectangleF(bx + i * (bw + gap), cy - bh / 2, bw, bh));
-                    g.FillPath(bar, path);
-                }
-                // Zeit oder „freihändig“
+
+                // Dauer rechts vor den Knöpfen; Platz fürs Schloss ist immer reserviert (nichts verrutscht)
                 double secs = t - startedAt;
-                string label = handsFree ? (secs >= 3 ? $"{(int)secs / 60}:{(int)secs % 60:00}" : "frei") : $"{(int)secs / 60}:{(int)secs % 60:00}";
-                using var tb = new SolidBrush(Color.FromArgb(170, 255, 255, 255));
-                var size = g.MeasureString(label, font);
-                g.DrawString(label, font, tb, stopRect.X - size.Width - 8 * s, cy - size.Height / 2);
+                string label = $"{(int)secs / 60}:{(int)secs % 60:00}";
+                float lw = MeasureText(label, font);
+                float lx = stopRect.X - lw - 10 * s;
+
+                // Wellenform: breite, runde Balken, Mitte höher gewichtet; in der Stille eine ruhig atmende Linie
+                float bw = 3 * s, gap = 2.5f * s, minH = 3 * s, maxH = h - 16 * s;
+                float waveW = Bars * bw + (Bars - 1) * gap;
+                float regionL = left + 16 * s, regionR = lx - 26 * s;
+                float bx = regionL + Math.Max(0, (regionR - regionL - waveW) / 2);
+                double mid = (Bars - 1) / 2.0;
+                var tint = command ? Color.FromArgb(230, 200, 180, 255) : Color.FromArgb(230, 255, 255, 255);
+                using (var bar = new SolidBrush(tint))
+                {
+                    for (int i = 0; i < Bars; i++)
+                    {
+                        double d = Math.Abs(i - mid) / mid;
+                        double env = 0.45 + 0.55 * Math.Cos(d * Math.PI / 2);
+                        double v = Math.Clamp(shown[i], 0, 1);
+                        double breath = 1.2 * s * (0.5 + 0.5 * Math.Sin(t * 2.4 - d * 3)) * (1 - v);
+                        float bh = (float)(minH + breath + v * env * (maxH - minH));
+                        using var path = Pill(new RectangleF(bx + i * (bw + gap), cy - bh / 2, bw, bh));
+                        g.FillPath(bar, path);
+                    }
+                }
+                // Segoe UI hat gleich breite Ziffern – die Zeit springt nicht
+                DrawText(g, label, font, lx, cy, Color.FromArgb(153, 255, 255, 255));
+                if (handsFree) DrawLock(g, lx - 13 * s, cy, s, Color.FromArgb(153, 255, 255, 255));
                 DrawButtons(g, s);
                 break;
             }
@@ -239,60 +304,78 @@ sealed class FlowBar : System.Windows.Forms.Form
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    float a = (float)(0.35 + 0.65 * Math.Max(0, Math.Sin(t * 5 - i * 0.7)));
+                    double a = Math.Max(0, Math.Sin(t * 6 - i * 0.8));
                     // Weiß beim Schreiben (Rot heißt „nimmt auf“), violett im Command Mode
-                    using var b = new SolidBrush(Color.FromArgb((int)(a * 255), command ? accent : Color.White));
-                    g.FillEllipse(b, left + i * 9 * s, cy - 3 * s, 6 * s, 6 * s);
+                    var c = command ? Color.FromArgb((int)((0.5 + 0.5 * a) * 255), accent) : Color.FromArgb((int)((0.45 + 0.5 * a) * 255), 255, 255, 255);
+                    using var b = new SolidBrush(c);
+                    float r = 2.6f * s, cx = left + 3 * s + i * 8.5f * s, y0 = cy - 2 * s * (float)a;
+                    g.FillEllipse(b, cx - r, y0 - r, 2 * r, 2 * r);
                 }
-                DrawText(g, message, font, left + 32 * s, cy, Color.White);
+                DrawText(g, message, font, left + 32 * s, cy, Color.FromArgb(235, 255, 255, 255));
                 DrawButtons(g, s);
                 break;
             }
             case BarPhase.Done:
             case BarPhase.Error:
             {
-                var c = phase == BarPhase.Done ? Color.FromArgb(52, 199, 89) : Color.FromArgb(255, 159, 10);
-                using (var b = new SolidBrush(c)) g.FillEllipse(b, left, cy - 9 * s, 18 * s, 18 * s);
-                using (var pen = new Pen(Color.Black, 2.2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                bool ok = phase == BarPhase.Done;
+                var c = ok ? Color.FromArgb(48, 209, 88) : Color.FromArgb(255, 166, 10);
+                using (var b = new SolidBrush(c)) g.FillEllipse(b, left, cy - 8 * s, 16 * s, 16 * s);
+                using (var pen = new Pen(ok ? Color.White : Color.FromArgb(26, 20, 5), 1.9f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 {
-                    if (phase == BarPhase.Done)
-                        g.DrawLines(pen, new[] { new PointF(left + 5 * s, cy), new PointF(left + 8 * s, cy + 3.5f * s), new PointF(left + 13 * s, cy - 3.5f * s) });
+                    if (ok)
+                        g.DrawLines(pen, new[] { new PointF(left + 4.6f * s, cy + 0.2f * s), new PointF(left + 7.2f * s, cy + 2.8f * s), new PointF(left + 11.6f * s, cy - 2.8f * s) });
                     else
                     {
-                        g.DrawLine(pen, left + 9 * s, cy - 5 * s, left + 9 * s, cy + 1 * s);
-                        g.DrawLine(pen, left + 9 * s, cy + 4.5f * s, left + 9 * s, cy + 4.6f * s);
+                        g.DrawLine(pen, left + 8 * s, cy - 4.2f * s, left + 8 * s, cy + 0.8f * s);
+                        g.DrawLine(pen, left + 8 * s, cy + 3.8f * s, left + 8 * s, cy + 3.9f * s);
                     }
                 }
-                DrawText(g, message, font, left + 28 * s, cy, Color.White);
+                DrawText(g, message, font, left + 26 * s, cy, Color.FromArgb(235, 255, 255, 255));
                 break;
             }
         }
     }
 
-    /// <summary>■ (Stopp, weiß gefüllt) und ✕ (Abbrechen) als runde Knöpfe; unter der Maus heller.</summary>
+    /// <summary>Kleines Schloss (freihändig): Bügel + Körper, links bei x, mittig zu cy.</summary>
+    static void DrawLock(Graphics g, float x, float cy, float s, Color c)
+    {
+        using (var pen = new Pen(c, 1.4f * s))
+            g.DrawArc(pen, x + 1.6f * s, cy - 3.6f * s, 4.8f * s, 4.8f * s, 180, 180);
+        using var body = new GraphicsPath();
+        float bx = x + 0.6f * s, by = cy - 1.2f * s, bw = 6.8f * s, bh = 5.4f * s, d = 2.4f * s;
+        body.AddArc(bx, by, d, d, 180, 90);
+        body.AddArc(bx + bw - d, by, d, d, 270, 90);
+        body.AddArc(bx + bw - d, by + bh - d, d, d, 0, 90);
+        body.AddArc(bx, by + bh - d, d, d, 90, 90);
+        body.CloseFigure();
+        using var b = new SolidBrush(c);
+        g.FillPath(b, body);
+    }
+
+    /// <summary>■ (Stopp) und ✕ (Abbrechen) als dezente runde Knöpfe (weiß 12 %, unter der Maus heller).</summary>
     void DrawButtons(Graphics g, float s)
     {
         if (!stopRect.IsEmpty)
         {
-            // Stopp ist der Hauptknopf: rot wie die Aufnahme
-            using (var b = new SolidBrush(Color.FromArgb(hover == 1 ? 255 : 215, 255, 77, 69))) g.FillEllipse(b, stopRect);
-            float q = 9 * s;
+            using (var b = new SolidBrush(Color.FromArgb(hover == 1 ? 56 : 31, 255, 255, 255))) g.FillEllipse(b, stopRect);
+            float q = 8 * s;
             using var sq = new GraphicsPath();
             var r = new RectangleF(stopRect.X + (stopRect.Width - q) / 2, stopRect.Y + (stopRect.Height - q) / 2, q, q);
-            float rad = 2 * s;
+            float rad = 1.8f * s;
             sq.AddArc(r.X, r.Y, rad * 2, rad * 2, 180, 90);
             sq.AddArc(r.Right - rad * 2, r.Y, rad * 2, rad * 2, 270, 90);
             sq.AddArc(r.Right - rad * 2, r.Bottom - rad * 2, rad * 2, rad * 2, 0, 90);
             sq.AddArc(r.X, r.Bottom - rad * 2, rad * 2, rad * 2, 90, 90);
             sq.CloseFigure();
-            using var white = new SolidBrush(Color.White);
+            using var white = new SolidBrush(Color.FromArgb(242, 255, 255, 255));
             g.FillPath(white, sq);
         }
         if (!cancelRect.IsEmpty)
         {
-            using (var b = new SolidBrush(Color.FromArgb(hover == 2 ? 90 : 46, 255, 255, 255))) g.FillEllipse(b, cancelRect);
-            float cx = cancelRect.X + cancelRect.Width / 2, cy = cancelRect.Y + cancelRect.Height / 2, a = 4.2f * s;
-            using var pen = new Pen(Color.FromArgb(230, 255, 255, 255), 2f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+            using (var b = new SolidBrush(Color.FromArgb(hover == 2 ? 56 : 31, 255, 255, 255))) g.FillEllipse(b, cancelRect);
+            float cx = cancelRect.X + cancelRect.Width / 2, cy = cancelRect.Y + cancelRect.Height / 2, a = 3.6f * s;
+            using var pen = new Pen(Color.FromArgb(217, 255, 255, 255), 1.7f * s) { StartCap = LineCap.Round, EndCap = LineCap.Round };
             g.DrawLine(pen, cx - a, cy - a, cx + a, cy + a);
             g.DrawLine(pen, cx - a, cy + a, cx + a, cy - a);
         }
@@ -301,15 +384,16 @@ sealed class FlowBar : System.Windows.Forms.Form
     static void DrawText(Graphics g, string text, Font font, float x, float cy, Color color)
     {
         using var b = new SolidBrush(color);
-        var size = g.MeasureString(text, font);
-        g.DrawString(text, font, b, x, cy - size.Height / 2);
+        var size = g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic);
+        g.DrawString(text, font, b, x, cy - size.Height / 2, StringFormat.GenericTypographic);
     }
 
     static float MeasureText(string text, Font font)
     {
         using var bmp = new Bitmap(1, 1);
         using var g = Graphics.FromImage(bmp);
-        return g.MeasureString(text, font).Width;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        return g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic).Width;
     }
 
     static string? fontName;

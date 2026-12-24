@@ -1,0 +1,82 @@
+name: Rust-Oberfläche
+
+on:
+  push:
+    paths: ["rust/**", ".github/workflows/rust-ui.yml"]
+  pull_request:
+    paths: ["rust/**", ".github/workflows/rust-ui.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: ${{ matrix.os }} – Tests und Build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: rust/fluester-ui
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/fluester-ui/target
+          key: rust-ui-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/fluester-ui/Cargo.lock') }}
+          restore-keys: rust-ui-${{ runner.os }}-${{ runner.arch }}-
+      - name: Linux-Bibliotheken
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libxkbcommon-x11-0 libgl1 libegl1 xvfb imagemagick
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Tests
+        run: cargo test --locked
+      - name: Build (Release)
+        run: cargo build --release --locked
+      - name: Bildschirmfotos aller Seiten und der Einrichtung (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          mkdir -p shots home
+          printf '%s' '{"hotkey":"rightCtrl","dictionary":[{"id":"a","term":"Beeni","soundsLike":["bini"]}],"snippets":[{"id":"s","trigger":"meine Adresse","text":"Musterweg 1"}]}' > home/settings.json
+          shot() { # shot <datei> <argumente …>
+            local out="$1"; shift
+            FLUESTER_HOME=$PWD/home timeout 25 xvfb-run -a -s "-screen 0 1000x720x24" \
+              bash -c "./target/release/fluester-ui $* & sleep 4; import -window root -crop 980x700+0+0 shots/$out.png; kill %1" || true
+            test -s "shots/$out.png" || { echo "Kein Bild: $out"; exit 1; }
+          }
+          for os in mac windows linux; do
+            export FLUESTER_UI_OS=$os
+            for pg in general recognition cleanup styles dictionary snippets history permissions about; do
+              shot "$os-$pg" --page "$pg"
+            done
+            shot "$os-onboarding" --onboarding
+            for step in 1 2 3 4 5 6 7; do
+              shot "$os-onboarding-$step" --onboarding --onboarding-step "$step"
+            done
+          done
+          ls shots | wc -l
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux'
+        with:
+          name: rust-ui-bildschirmfotos
+          path: rust/fluester-ui/shots
+          if-no-files-found: error
+          retention-days: 14

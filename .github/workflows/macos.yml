@@ -3,9 +3,9 @@ name: macOS
 on:
   push:
     branches: [main]
-    paths: ["macos/**", "scripts/install.sh", ".github/workflows/macos.yml"]
+    paths: ["macos/**", "rust/**", "scripts/install.sh", ".github/workflows/macos.yml"]
   pull_request:
-    paths: ["macos/**", "scripts/install.sh", ".github/workflows/macos.yml"]
+    paths: ["macos/**", "rust/**", "scripts/install.sh", ".github/workflows/macos.yml"]
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -37,6 +37,32 @@ jobs:
       - name: Tests (FluesterCore)
         run: swift test
 
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            rust/fluester-ui/target
+          key: rust-ui-release-macOS-universal-${{ hashFiles('rust/fluester-ui/Cargo.lock') }}
+          restore-keys: rust-ui-release-macOS-universal-
+
+      - name: Oberfläche bauen (Rust, universal)
+        working-directory: rust/fluester-ui
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "14.0"
+        run: |
+          command -v rustup >/dev/null || { curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; }
+          export PATH="$HOME/.cargo/bin:$PATH"
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default stable
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          lipo -create -output "$RUNNER_TEMP/fluester-ui" \
+            target/aarch64-apple-darwin/release/fluester-ui target/x86_64-apple-darwin/release/fluester-ui
+          lipo -info "$RUNNER_TEMP/fluester-ui"
+          echo "FLUESTER_UI_BIN=$RUNNER_TEMP/fluester-ui" >> "$GITHUB_ENV"
+
       - name: App bauen
         run: VERSION="${{ inputs.version || format('0.0.{0}', github.run_number) }}" BUILD="${{ github.run_number }}" ./scripts/build-app.sh
 
@@ -44,7 +70,9 @@ jobs:
         run: |
           plutil -lint "build/Flüster.app/Contents/Info.plist"
           file "build/Flüster.app/Contents/MacOS/Fluester"
-          codesign --verify --verbose=1 "build/Flüster.app"
+          test -x "build/Flüster.app/Contents/MacOS/fluester-ui" || { echo "fluester-ui fehlt im Bundle"; exit 1; }
+          lipo -info "build/Flüster.app/Contents/MacOS/fluester-ui"
+          codesign --verify --deep --strict --verbose=1 "build/Flüster.app"
 
       - name: whisper.cpp für den Selbsttest
         run: |

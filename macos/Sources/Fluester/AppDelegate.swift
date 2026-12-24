@@ -15,6 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var onboardingWindow: NSWindow?
     private var cancellables = Set<AnyCancellable>()
     let settingsTab = SettingsTabState()
+    /// Kanal zur Oberfläche (ui.sock)
+    private var bridge: UIBridge?
+    /// Die laufende Oberfläche (fluester-ui) – nie zwei auf einmal.
+    private var uiProcess: Process?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         bar = FlowBarController()
@@ -35,6 +39,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
             .store(in: &cancellables)
 
+        // Was die Oberfläche (fluester-ui) nur in settings.json schreibt, hier ins System übernehmen.
+        // receive(on:) – @Published meldet vor dem Setzen; erst danach den neuen Stand anfassen.
+        store.$s
+            .map(\.launchAtLogin)
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { on in
+                if LoginItem.isEnabled != on { LoginItem.set(on) }
+            }
+            .store(in: &cancellables)
+        store.$s
+            .map(\.microphoneUID)
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] uid in
+                MainActor.assumeIsolated {
+                    // Name mitführen, damit ein umgestecktes USB-Mikrofon wiedergefunden wird
+                    guard let self else { return }
+                    if uid.isEmpty {
+                        if !self.store.s.microphoneName.isEmpty { self.store.s.microphoneName = "" }
+                    } else if let d = AudioDevices.inputs().first(where: { $0.uid == uid }), self.store.s.microphoneName != d.name {
+                        self.store.s.microphoneName = d.name
+                    }
+                }
+            }
+            .store(in: &cancellables)
+
+        let bridge = UIBridge(app: self)
+        bridge.start()
+        self.bridge = bridge
+
         if !store.s.onboardingDone || !Permissions.accessibility || !Permissions.microphoneGranted {
             showOnboarding()
         }
@@ -42,6 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationWillTerminate(_ notification: Notification) {
         WhisperServer.killNow()
+        bridge?.stop()
+        if let p = uiProcess, p.isRunning { p.terminate() }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
@@ -75,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        history.refresh()
         let s = store.s
         let stats = history.summary
 
@@ -200,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: Fenster
 
     func showSettings(tab: SettingsTab) {
+        if launchUI(["--page", tab.uiPage]) { return }
         settingsTab.tab = tab
         if settingsWindow == nil {
             let view = SettingsView(store: store, history: history, tabState: settingsTab, delegate: self)
@@ -219,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func showOnboarding() {
+        if launchUI(["--onboarding"]) { return }
         if onboardingWindow == nil {
             let view = OnboardingView(store: store, delegate: self)
             let host = NSHostingController(rootView: view)
@@ -250,9 +292,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
+    // MARK: Oberfläche (fluester-ui)
+
+    /// Startet die Oberfläche aus dem App-Bundle (Contents/MacOS/fluester-ui). Läuft sie schon, kommt sie nach vorn.
+    /// false = nicht vorhanden oder startet nicht → das alte SwiftUI-Fenster springt ein.
+    private func launchUI(_ args: [String]) -> Bool {
+        if let p = uiProcess, p.isRunning {
+            NSRunningApplication(processIdentifier: p.processIdentifier)?.activate(options: [.activateAllWindows])
+            return true
+        }
+        guard let exe = Bundle.main.executableURL?.deletingLastPathComponent().appendingPathComponent("fluester-ui"),
+              FileManager.default.isExecutableFile(atPath: exe.path) else { return false }
+        let p = Process()
+        p.executableURL = exe
+        p.arguments = args
+        p.terminationHandler = { [weak self] _ in
+            onMain { self?.uiClosed() }
+        }
+        do {
+            try p.run()
+        } catch {
+            NSLog("Flüster: Oberfläche startet nicht – %@", error.localizedDescription)
+            return false
+        }
+        uiProcess = p
+        return true
+    }
+
+    private func uiClosed() {
+        uiProcess = nil
+        // Falls die Oberfläche mitten im „Taste aufnehmen“ geschlossen wurde
+        controller.setHotkeySuspended(false)
+        controller.startHotkey()
+    }
+
     // Für die Einstellungen
     func restartHotkey() { controller.startHotkey() }
     /// Während „Eigene Taste …“ aufnimmt, soll die alte Taste kein Diktat starten.
     func setHotkeySuspended(_ on: Bool) { controller.setHotkeySuspended(on) }
     var hotkeyActive: Bool { controller.hotkeyActive }
+}
+
+private extension SettingsTab {
+    /// Seitenname für `fluester-ui --page`
+    var uiPage: String { self == .ai ? "cleanup" : rawValue }
 }

@@ -2,6 +2,20 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.6.0] – 2026-12-24
+
+Neue Einstellungen und neue Einrichtung – auf allen Systemen dieselbe, schnelle Oberfläche.
+
+- **Einstellungen in Rust neu gebaut (Mac, Windows, Linux):** Ein eigenes, schlankes Programm (`fluester-ui`) ersetzt SwiftUI-, WinForms- und GTK-Fenster. Öffnet sofort, ruckelt nicht, sieht überall gleich aus. Seiten: Allgemein, Erkennung, KI-Bereinigung, Stile, Wörterbuch, Textbausteine, Verlauf, Berechtigungen, Über.
+- **Live mit der App verbunden:** Status („Bereit“, „Hört zu“, Probleme), Mikrofonliste mit Pegeltest, eigene Taste aufnehmen, „Ausprobieren“ der KI-Bereinigung, Berechtigungen mit „Öffnen“, Update suchen und installieren. Änderungen wirken sofort, ohne Neustart.
+- **Neue Einrichtung:** Sieben kurze Schritte – Berechtigungen, Mikrofon, Taste, Erkennung (Modell laden oder Anbieter + Schlüssel), Ausprobieren.
+- **KI-Anbieter:** „Modelle laden“ holt die Liste direkt vom Anbieter, „Verbindung testen“ prüft Schlüssel und Modell. Whisper-Modelle mit Fortschritt laden, abbrechen und löschen.
+- **Mac:** Einstellungen liegen jetzt in `settings.json` (werden beim ersten Start automatisch übernommen).
+- **Windows-Optik:** Segoe-UI-Schrift, Titelleiste in Fensterfarbe, runde Ecken, Windows-11-Grautöne, Akzentstrich an der gewählten Seite. Tray-Menü im Windows-11-Stil (hell und dunkel, runde Ecken, Statuszeile als Überschrift).
+- **Neue Aufnahme-Leiste (alle Systeme):** Echte Sprachausschläge statt wandernder Punkte – die Wellenform passt sich dem Mikrofon an, leise Mikrofone füllen die Leiste, Stille bleibt eine ruhige Linie. Breitere, weich animierte Balken von der Mitte aus, Zeit immer sichtbar (freihändig mit Schloss), dezente Stopp-/✕-Knöpfe, Glas-Pille mit feinem Rand.
+- **Design:** Inter-Schrift (Windows: Segoe UI), einfarbige Symbole, klare Überschriften, Hinweise als ruhige Kästen, Hell- und Dunkelmodus abgestimmt.
+- **Rückfall:** Fehlt die neue Oberfläche, öffnet sich das bisherige Fenster.
+
 ## [1.5.0] – 2026-12-23
 
 Schneller beim Tastendruck, aufgeräumtere Oberfläche.

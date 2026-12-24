@@ -3,6 +3,7 @@
 #   ./scripts/build-app.sh            → build/Flüster.app + build/Fluester-macOS.zip
 #   INSTALL=1 ./scripts/build-app.sh  → zusätzlich nach /Applications kopieren und starten
 #   UNIVERSAL=1 ./scripts/build-app.sh → arm64 + x86_64
+#   FLUESTER_UI_BIN=pfad/fluester-ui ./scripts/build-app.sh → Oberfläche (Rust) nach Contents/MacOS/fluester-ui
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -26,6 +27,16 @@ cp "$BIN_DIR/Fluester" "$APP/Contents/MacOS/Fluester"
 sed -e "s/__VERSION__/$VERSION/" -e "s/__BUILD__/$BUILD/" Resources/Info.plist > "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
+if [ -n "${FLUESTER_UI_BIN:-}" ]; then
+  echo "▶︎ Oberfläche (fluester-ui) …"
+  [ -f "$FLUESTER_UI_BIN" ] || { echo "✗ FLUESTER_UI_BIN nicht gefunden: $FLUESTER_UI_BIN"; exit 1; }
+  cp "$FLUESTER_UI_BIN" "$APP/Contents/MacOS/fluester-ui"
+  chmod 755 "$APP/Contents/MacOS/fluester-ui"
+  if [ "${UNIVERSAL:-0}" = "1" ] && ! lipo -archs "$APP/Contents/MacOS/fluester-ui" | grep -q x86_64; then
+    echo "⚠︎ fluester-ui ist nicht universal ($(lipo -archs "$APP/Contents/MacOS/fluester-ui")) – auf Intel-Macs springt das alte Fenster ein"
+  fi
+fi
+
 echo "▶︎ Symbol …"
 ICONSET="build/AppIcon.iconset"
 rm -rf "$ICONSET"; mkdir -p "$ICONSET"
@@ -38,6 +49,12 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "▶︎ Signieren (ad hoc) …"
+# Eingebettete Programme zuerst signieren (sonst lehnt codesign das Bundle ab) – mit derselben festen Anforderung
+# und Hardened Runtime wie die App.
+if [ -f "$APP/Contents/MacOS/fluester-ui" ]; then
+  codesign --force --sign - --options runtime --identifier app.fluester.mac \
+    --requirements '=designated => identifier "app.fluester.mac"' "$APP/Contents/MacOS/fluester-ui"
+fi
 # Feste Anforderung „Bundle-ID app.fluester.mac“ statt des Hashes jeder einzelnen Version: Damit gilt die
 # Bedienungshilfen- und Mikrofon-Freigabe auch nach einem Update weiter (sonst fragt macOS jedes Mal neu).
 codesign --force --sign - --entitlements Resources/Fluester.entitlements --options runtime \
@@ -45,6 +62,9 @@ codesign --force --sign - --entitlements Resources/Fluester.entitlements --optio
 codesign -d -r- "$APP" 2>&1 | grep -q 'designated => identifier "app.fluester.mac"' \
   || { echo "✗ Signatur ohne feste Anforderung"; exit 1; }
 codesign --verify --verbose=1 "$APP"
+if [ -f "$APP/Contents/MacOS/fluester-ui" ]; then
+  codesign --verify --verbose=1 "$APP/Contents/MacOS/fluester-ui"
+fi
 
 echo "▶︎ ZIP …"
 rm -f build/Fluester-macOS.zip

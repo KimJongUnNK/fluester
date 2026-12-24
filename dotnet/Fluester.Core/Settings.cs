@@ -199,6 +199,11 @@ public sealed class Settings
     public List<Snippet> Snippets { get; set; } = new();
     public StyleSettings Styles { get; set; } = new();
 
+    /// <summary>Felder, die diese Version nicht kennt (z. B. von der Oberfläche oder einer neueren Version) – bleiben beim
+    /// Speichern erhalten statt still zu verschwinden.</summary>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+
     /// <summary>Name der Diktat-Taste für Hinweise – bei eigener Taste ihr Name.</summary>
     public string HotkeyLabel(bool linux = false) =>
         Hotkey == HotkeyChoice.Custom ? (CustomHotkeyName.Length > 0 ? CustomHotkeyName : $"Taste {CustomHotkeyCode}") : Hotkey.Label(linux);

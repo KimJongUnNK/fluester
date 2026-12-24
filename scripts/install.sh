@@ -43,6 +43,7 @@ install_macos() {
   if [ "$UNINSTALL" = 1 ]; then
     step "Entferne Flüster …"
     pkill -x Fluester 2>/dev/null || true
+    pkill -x fluester-ui 2>/dev/null || true
     pkill -f "whisper-server.*Fluester" 2>/dev/null || true
     as_admin rm -rf "$APP"
     tccutil reset All "$BUNDLE_ID" >/dev/null 2>&1 || true
@@ -67,6 +68,7 @@ install_macos() {
 
   local UPDATE=0
   [ -d "$APP" ] && UPDATE=1
+  pkill -x fluester-ui 2>/dev/null || true
   if pgrep -x Fluester >/dev/null; then
     step "Beende laufendes Flüster …"
     pkill -x Fluester || true
@@ -104,6 +106,7 @@ install_linux() {
     step "Entferne Flüster …"
     if [ -x "$APPDIR/fluester" ]; then "$APPDIR/fluester" stop >/dev/null 2>&1 || true; fi
     pkill -f "$APPDIR/fluester run" 2>/dev/null || true
+    pkill -f "$APPDIR/fluester-ui" 2>/dev/null || true
     rm -rf "$APPDIR"
     local SHARE="${XDG_DATA_HOME:-$HOME/.local/share}"
     rm -f "$BIN/fluester" "$CONFIG/autostart/fluester.desktop" "$SHARE/applications/fluester-toggle.desktop" \
@@ -137,6 +140,10 @@ install_linux() {
     "$APPDIR/fluester" stop >/dev/null 2>&1 || true
     sleep 1
   fi
+
+  # Offenes Einstellungsfenster schließen – es läuft aus dem alten Ordner
+  pkill -f "$APPDIR/fluester-ui" 2>/dev/null || true
+  [ -f "$TMP/out/fluester-ui" ] && chmod 755 "$TMP/out/fluester-ui"
 
   step "Installiere nach $APPDIR …"
   mkdir -p "$DATA" "$BIN"
