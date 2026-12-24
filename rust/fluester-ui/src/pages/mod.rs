@@ -1,10 +1,14 @@
 //! Die Seiten der Einstellungen. Jede Seite liest und schreibt settings.json über `ctx.store`.
 
 mod about;
+mod cleanup;
 mod dictionary;
 mod general;
 mod history;
+mod provider;
+mod recognition;
 mod snippets;
+mod styles;
 
 use crate::app::{Ctx, Page};
 use crate::widgets;
@@ -21,6 +25,10 @@ pub struct UiState {
     pub history_filter: String,
     pub confirm_clear: bool,
     pub copied: Option<(String, std::time::Instant)>,
+    pub new_override: String,
+    pub speech_editor: provider::EditorState,
+    pub chat_editor: provider::EditorState,
+    pub downloads: recognition::Downloads,
 }
 
 pub fn show(page: Page, ui: &mut Ui, ctx: &mut Ctx) {
@@ -30,6 +38,9 @@ pub fn show(page: Page, ui: &mut Ui, ctx: &mut Ctx) {
         Page::Snippets => snippets::show(ui, ctx),
         Page::History => history::show(ui, ctx),
         Page::About => about::show(ui, ctx),
+        Page::Styles => styles::show(ui, ctx),
+        Page::Recognition => recognition::show(ui, ctx),
+        Page::Cleanup => cleanup::show(ui, ctx),
         other => coming(ui, ctx, other),
     }
 }

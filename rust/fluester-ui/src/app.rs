@@ -95,6 +95,7 @@ pub struct Ctx {
     pub paths: Paths,
     pub store: Store,
     pub history: History,
+    pub secrets: crate::secrets::Secrets,
     pub palette: Palette,
     /// Zustand einzelner Seiten (Eingabefelder, die erst beim Hinzufügen gespeichert werden …)
     pub ui: pages::UiState,
@@ -122,6 +123,7 @@ impl App {
                 os,
                 store: Store::open(paths.settings.clone()),
                 history: History::open(paths.history.clone()),
+                secrets: crate::secrets::Secrets::new(os, &paths),
                 paths,
                 palette,
                 ui: pages::UiState::default(),

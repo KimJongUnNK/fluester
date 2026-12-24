@@ -59,11 +59,11 @@ Feldnamen und erlaubten Werte – Felder, die die UI nicht kennt, bleiben beim S
       Fn-Hinweis (Mac), Einfügen-Methode, Leerzeichen, Tastenkürzel zum Einfügen (Linux), Mikrofon-Auswahl,
       Pegel-Test, offen halten, Bluetooth meiden (Mac), Töne, Leiste im Ruhezustand, Verlauf an/aus, Autostart,
       Benachrichtigungen (Linux)
-- [ ] Erkennung: Engine (Apple nur Mac · Whisper lokal · Cloud), Sprache, Whisper-Modelle (Liste, Download mit
+- [~] Erkennung: Engine (Apple nur Mac · Whisper lokal · Cloud), Sprache, Whisper-Modelle (Liste, Download mit
       Fortschritt, Abbrechen, Löschen, Auswahl), GPU (Windows), Anbieter-Editor (Anbieter, Adresse, Modell +
       Vorschläge + „Modelle laden“, Schlüssel, Verbindungstest)
-- [ ] KI-Bereinigung: Regeln/Apple Intelligence (Mac)/Sprachmodell, Anbieter-Editor, Regel-Schalter, Ausprobieren
-- [ ] Stile: Kategorien (Persönlich, Arbeit, E-Mail, Sonstiges) × Stil, App-Zuordnungen
+- [~] KI-Bereinigung: Regeln/Apple Intelligence (Mac)/Sprachmodell, Anbieter-Editor, Regel-Schalter, Ausprobieren
+- [x] Stile: Kategorien (Nachrichten, E-Mail, Arbeit, Code, Sonstiges) × Stil, App-Zuordnungen
 - [x] Wörterbuch: Liste, hinzufügen, „klingt wie“, löschen
 - [x] Textbausteine: Liste, hinzufügen, bearbeiten, löschen
 - [~] Verlauf: Statistik (Wörter, heute, WPM, gesparte Zeit), Liste, Suche, kopieren, löschen, alles löschen – fehlt: erneut einfügen (braucht Kanal zur App)
@@ -87,5 +87,10 @@ Feldnamen und erlaubten Werte – Felder, die die UI nicht kennt, bleiben beim S
 - 2026-12-24: Grundgerüst (eframe/egui 0.38, Phosphor-Icons), Speicher mit Erhalt fremder Felder, Verlauf mit
   Statistik wie in den Apps, Seiten Allgemein (ohne Geräteliste/Tastenaufnahme), Wörterbuch, Textbausteine,
   Verlauf, Über. 10 Tests. Bildschirmfotos unter Xvfb geprüft.
-- Nächste Schritte: Erkennung (Modelle laden mit Fortschritt, Anbieter-Editor mit HTTP), KI-Bereinigung, Stile,
+- 2026-12-24 (2): Stile komplett; Erkennung (Engine, Sprache, GPU, Whisper-Modelle mit Download/Fortschritt/
+  Abbrechen, Cloud-Anbieter) und KI-Bereinigung (Modus, Anbieter-Editor mit „Modelle laden“ und Verbindungstest,
+  Regeln) – es fehlen: Modell löschen, „Ausprobieren“ (braucht Kanal zur App). Schlüsselspeicher für alle drei
+  Systeme (macOS über `security` – **Risiko:** der Schlüsselbund fragt evtl. nach, weil eine andere Binärdatei
+  zugreift → besser über den Kanal zur Swift-App lesen/schreiben). 16 Tests.
+- Vorher geplant: Erkennung (Modelle laden mit Fortschritt, Anbieter-Editor mit HTTP), KI-Bereinigung, Stile,
   Schlüsselspeicher (Keychain/DPAPI/Datei), Mikrofonliste (cpal), Kanal zur App, Willkommensfenster.

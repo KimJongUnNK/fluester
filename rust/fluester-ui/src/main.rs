@@ -5,8 +5,11 @@
 
 mod app;
 mod history;
+mod net;
 mod pages;
 mod platform;
+mod providers;
+mod secrets;
 mod store;
 mod theme;
 mod widgets;
