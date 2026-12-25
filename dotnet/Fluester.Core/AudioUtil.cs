@@ -113,8 +113,8 @@ public static class AudioUtil
         return (float)Math.Clamp((db + 55) / 45, 0, 1);
     }
 
-    /// <summary>Kommt gar kein Signal an? Auch ein stiller Raum rauscht – glatte Null heißt gesperrt, stummgeschaltet
-    /// oder falsches Mikrofon, nicht „nichts gesagt“.</summary>
+    /// <summary>Kommt gar kein Signal an? Gesperrt, stummgeschaltet, falsches Mikrofon – oder nichts gesagt: Treiber mit
+    /// Geräuschfilter (Realtek, Nahimic) liefern ohne Sprache glatte Nullen. Kein Beweis für eine Sperre.</summary>
     public static bool IsDead(ReadOnlySpan<float> samples)
     {
         foreach (var s in samples)

@@ -64,7 +64,19 @@ public sealed class WhisperLocalEngine(WhisperModel model, bool useGpu) : ISpeec
     public async Task PrewarmAsync(CancellationToken ct = default)
     {
         await Gate.WaitAsync(ct);
-        try { EnsureFactory(); } finally { Gate.Release(); }
+        try
+        {
+            var before = factory;
+            var f = EnsureFactory();
+            if (ReferenceEquals(before, f) || RuntimeOptions.LoadedLibrary != RuntimeLibrary.Vulkan) return;
+            // Die Grafikkarte richtet sich erst bei der ersten Erkennung ein (mehrere Sekunden) – mit etwas Stille
+            // vorwegnehmen, sonst wartet das erste Diktat darauf
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            await using var processor = f.CreateBuilder().WithLanguage("de").WithNoContext().Build();
+            await foreach (var _ in processor.ProcessAsync(new float[AudioUtil.SampleRate], ct)) { }
+            Log.Write($"Whisper bereit nach {sw.Elapsed.TotalSeconds:0.0} s");
+        }
+        finally { Gate.Release(); }
     }
 
     WhisperFactory EnsureFactory()

@@ -328,8 +328,8 @@ const QUIET: f32 = 0.08;
 /// Bewertung des Pegels (Spitze 0…1).
 pub fn level_text(peak: f32) -> (egui::Color32, &'static str) {
     if peak < 0.005 {
-        // Auch ein stiller Raum rauscht: praktisch null heißt gesperrt oder stumm, nicht „zu leise gesprochen“
-        (theme::BAD, "Es kommt kein Ton an – Stummtaste am Mikrofon prüfen, sonst die Mikrofon-Freigabe (Berechtigungen).")
+        // Stumm – oder nichts gesagt: Treiber mit Geräuschfilter liefern ohne Sprache glatte Nullen
+        (theme::WARN, "Nichts gehört – beim Test gesprochen? Sonst Stummtaste oder anderes Mikrofon prüfen.")
     } else if peak < 0.02 {
         (theme::BAD, "Nichts zu hören – stummgeschaltet oder falsches Mikrofon?")
     } else if peak < QUIET {
@@ -474,8 +474,8 @@ mod tests {
 
     #[test]
     fn no_signal_is_not_called_quiet() {
-        assert!(level_text(0.0).1.starts_with("Es kommt kein Ton an"));
-        assert!(level_text(0.004).1.contains("Berechtigungen"));
+        assert!(level_text(0.0).1.starts_with("Nichts gehört"));
+        assert!(level_text(0.004).1.contains("beim Test gesprochen?"));
         assert!(level_text(0.05).1.starts_with("Sehr leise"));
         assert_eq!(level_text(0.4).1, "Klingt gut.");
     }

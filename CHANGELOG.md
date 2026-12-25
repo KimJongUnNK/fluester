@@ -7,7 +7,9 @@ Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](h
 Fehlerbehebungen für Windows. Für macOS gibt es diese Version nicht – dort bitte bei der installierten bleiben, bis die nächste erscheint.
 
 - **Kein Terminal mehr (Windows):** Neben den Einstellungen und der Einrichtung öffnete sich ein Konsolenfenster; schloss man es, war auch die Oberfläche weg.
-- **Gesperrtes Mikrofon wird erkannt (Windows):** Sperrt Windows den Zugriff, sagt Flüster das jetzt und nennt die passende Einstellung – statt „Sehr leise“ oder „nichts gehört“.
+- **Kein falsches „Mikrofon gesperrt“ mehr (Windows):** Die Seite „Berechtigungen“ meldete das Mikrofon als gesperrt, obwohl es in Windows erlaubt war – sie las einen veralteten Eintrag. Jetzt fragt Flüster Windows direkt.
+- **Stille richtig benannt:** Kommt beim Diktat oder Mikrofontest gar kein Ton an, steht dort „Nichts gehört“ mit einem Tipp statt einer irreführenden Meldung.
+- **Erstes Diktat schneller:** Mit Grafikkarte dauerte das erste Diktat nach dem Start mehrere Sekunden länger als alle weiteren. Flüster bereitet die Karte jetzt schon beim Start vor.
 - **Ehrlicher Status:** „Bereit“ und „Fertig!“ erscheinen erst, wenn Modell oder Schlüssel und Mikrofon wirklich da sind. Sonst steht dort, was noch fehlt.
 - **Verlauf:** In den Einstellungen gelöschte Diktate kamen beim nächsten Diktat zurück. War die Datei beim Start kurz gesperrt, konnte der ganze Verlauf verloren gehen.
 - **Einstellungen und Schlüssel:** Oberfläche und App überschreiben sich nicht mehr gegenseitig. Ein neuer API-Schlüssel ging verloren, wenn man danach auf der anderen Seite „Verbindung testen“ klickte oder das Fenster gleich schloss.

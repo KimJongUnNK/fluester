@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Fluester.Core;
 using Fluester.Engine;
-using Microsoft.Win32;
 
 namespace Fluester.Windows;
 
@@ -216,7 +215,7 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
         try { await Task.Delay(TimeSpan.FromSeconds(seconds), ct); }
         finally { samples = r.Stop(); }
         if (samples.Length == 0) throw new FluesterException("Vom Mikrofon kommen keine Daten");
-        // Gesperrt liefert Windows Nullen – Pegel 0 hieße in der Oberfläche „stummgeschaltet oder falsches Mikrofon?“
+        // Nur Nullen und gesperrt: den Grund nennen. Ohne Sperre ist es einfach still (Treiber filtern Raumgeräusche weg)
         if (AudioUtil.IsDead(samples) && !MicrophoneAllowed())
             throw new FluesterException("Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon");
         return UiProtocol.Measure(samples);
@@ -239,22 +238,8 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
         return new UiKey((int)vkCode, string.IsNullOrWhiteSpace(keyName) ? $"Taste {vkCode}" : keyName, HotkeyCapture.JsonName(v.Choice));
     }
 
-    const string MicConsent = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-
     /// <summary>Windows-Datenschutz: Mikrofon für das Gerät, für den Nutzer und für Desktop-Apps erlaubt?</summary>
-    internal static bool MicrophoneAllowed()
-    {
-        foreach (var (root, sub) in new[] { (Registry.LocalMachine, MicConsent), (Registry.CurrentUser, MicConsent), (Registry.CurrentUser, MicConsent + @"\NonPackaged") })
-        {
-            try
-            {
-                using var k = root.OpenSubKey(sub);
-                if (k?.GetValue("Value") is string v && v.Equals("Deny", StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            catch { /* nicht lesbar = keine Sperre bekannt */ }
-        }
-        return true;
-    }
+    internal static bool MicrophoneAllowed() => !MicrophoneAccess.Denied();
 
     static bool Elevated
     {

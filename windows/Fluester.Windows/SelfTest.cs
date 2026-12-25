@@ -53,6 +53,7 @@ static class SelfTest
             BarTest();
             SecretsTest();
             AutostartTest();
+            Log("Mikrofon-Freigabe: " + MicrophoneAccess.Status() switch { 0 => "unbekannt", 1 => "erlaubt", 2 => "vom Nutzer gesperrt", 3 => "vom System gesperrt", _ => "nicht abfragbar" });
             Log("Mikrofone: " + string.Join(", ", AudioRecorder.Devices().Select(d => d.Name).DefaultIfEmpty("keine")));
             HookTest(insertRequired);
             InsertTest(insertRequired);

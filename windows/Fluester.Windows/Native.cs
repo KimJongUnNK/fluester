@@ -259,3 +259,52 @@ static partial class Native
         DwmSetWindowAttribute(hwnd, 34, ref color, sizeof(int)); // DWMWA_BORDER_COLOR
     }
 }
+
+/// <summary>Fragt Windows selbst, ob Desktop-Apps das Mikrofon benutzen dürfen (WinRT DeviceAccessInformation, ohne die
+/// 25 MB großen WinRT-Bibliotheken). Die Registry (ConsentStore) taugt dafür nicht: neuere Windows-Versionen pflegen sie
+/// nicht mehr, dort kann „Deny“ stehen, obwohl in den Einstellungen alles an ist.</summary>
+static unsafe class MicrophoneAccess
+{
+    [DllImport("combase.dll")]
+    static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string s, int length, out IntPtr hstring);
+
+    [DllImport("combase.dll")]
+    static extern int WindowsDeleteString(IntPtr hstring);
+
+    [DllImport("combase.dll")]
+    static extern int RoGetActivationFactory(IntPtr classId, in Guid iid, out IntPtr factory);
+
+    static readonly Guid Statics = new("574BD3D3-5F30-45CD-8A94-724FE5973084"); // IDeviceAccessInformationStatics
+
+    /// <summary>true nur, wenn Windows den Zugriff ausdrücklich verweigert. Unbekannt oder Fehler = keine Sperre behaupten.</summary>
+    public static bool Denied() => Status() is 2 or 3; // DeniedByUser, DeniedBySystem
+
+    /// <summary>0 = unbekannt, 1 = erlaubt, 2 = vom Nutzer, 3 = vom System verweigert, −1 = nicht abfragbar.</summary>
+    public static int Status()
+    {
+        const string name = "Windows.Devices.Enumeration.DeviceAccessInformation";
+        const int audioCapture = 1;
+        IntPtr cls = 0, factory = 0, info = 0;
+        try
+        {
+            if (WindowsCreateString(name, name.Length, out cls) < 0 || RoGetActivationFactory(cls, Statics, out factory) < 0) return -1;
+            // Plätze 0–5: IUnknown und IInspectable. Danach CreateFromId, CreateFromDeviceClassId, CreateFromDeviceClass …
+            var create = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)(*(void***)factory)[8];
+            if (create(factory, audioCapture, &info) < 0 || info == 0) return -1;
+            // … bzw. add_AccessChanged, remove_AccessChanged, get_CurrentStatus
+            var current = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(void***)info)[8];
+            int status;
+            return current(info, &status) < 0 ? -1 : status;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return -1;
+        }
+        finally
+        {
+            if (info != 0) Marshal.Release(info);
+            if (factory != 0) Marshal.Release(factory);
+            if (cls != 0) WindowsDeleteString(cls);
+        }
+    }
+}

@@ -240,11 +240,11 @@ sealed class DictationController : IDisposable
         }
         if (AudioUtil.IsDead(samples))
         {
-            // Windows liefert gesperrten Desktop-Apps Nullen statt eines Fehlers – sonst stünde hier nur „Nichts verstanden“
+            // Gesperrt oder stumm – oder nichts gesagt: Treiber mit Geräuschfilter liefern dann ebenfalls glatte Nullen
             bool allowed = WinUiHost.MicrophoneAllowed();
             Log.Write($"Mikrofon liefert nur Stille ({seconds:0.0} s, Windows-Freigabe: {(allowed ? "ja" : "nein")})");
             Fail(allowed
-                ? "Kein Ton vom Mikrofon – Stummtaste, Lautstärke oder anderes Mikrofon prüfen"
+                ? "Nichts gehört – lauter sprechen oder Mikrofon prüfen"
                 : "Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon");
             return;
         }
