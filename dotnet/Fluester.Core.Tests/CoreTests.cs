@@ -34,6 +34,17 @@ public class VocabularyTests
     }
 
     [Fact]
+    public void ReplacedTextIsNotReplacedAgain()
+    {
+        var s = new[] { new Snippet("meine Signatur", "Liebe Grüße, Anna (Mail privat)"), new Snippet("Mail", "anna@example.com") };
+        Assert.Equal("Danke! Liebe Grüße, Anna (Mail privat)", Vocabulary.ExpandSnippets("Danke! meine Signatur", s).Text);
+        var d = new[] { new DictionaryEntry("Anna-Lena", "annalena"), new DictionaryEntry("Lena Huber", "Lena") };
+        Assert.Equal("Anna-Lena kommt mit Lena Huber", Vocabulary.ApplyDictionary("Annalena kommt mit lena", d));
+        // Gleiches Stichwort als Begriff und als Variante: die Korrektur gewinnt
+        Assert.Equal("Meier", Vocabulary.ApplyDictionary("maier", new[] { new DictionaryEntry("Maier"), new DictionaryEntry("Meier", "Maier") }));
+    }
+
+    [Fact]
     public void HintsDeduplicate() =>
         Assert.Equal(new[] { "Beeni", "Exodus" }, Vocabulary.Hints(new[] { new DictionaryEntry("Beeni"), new DictionaryEntry("beeni"), new DictionaryEntry("Exodus") }));
 
@@ -59,6 +70,14 @@ public class PromptsTests
         var answer = string.Concat(Enumerable.Repeat("Die Hauptstadt von Frankreich ist Paris und sie hat viele Sehenswürdigkeiten. ", 4));
         Assert.Null(Prompts.Sanitize(answer, "was ist die hauptstadt von frankreich"));
         Assert.Null(Prompts.Sanitize("Als KI kann ich das nicht", "bitte schreib das auf"));
+    }
+
+    [Fact]
+    public void SanitizeKeepsDictatedRefusalsAndOneLineFences()
+    {
+        // Füllwort am Anfang weg – das ist keine Absage des Modells
+        Assert.Equal("Ich kann morgen nicht.", Prompts.Sanitize("Ich kann morgen nicht.", "also ich kann morgen nicht"));
+        Assert.Equal("SELECT 1", Prompts.Sanitize("```SELECT 1```", "schreib sql", isCommand: true));
     }
 
     [Fact]
@@ -104,10 +123,31 @@ public class AudioTests
     }
 
     [Fact]
+    public void WavFromAStreamHasNoLength()
+    {
+        // ffmpeg schreibt in eine Pipe 0xFFFFFFFF als Länge
+        var wav = AudioUtil.Wav(Enumerable.Repeat(0.5f, 1600).ToArray(), 16000);
+        BitConverter.TryWriteBytes(wav.AsSpan(40, 4), 0xFFFFFFFFu);
+        Assert.Equal(1600, AudioUtil.ReadWav(wav).Length);
+        // ADPCM (4 Bit): verständlicher Fehler statt Division durch null
+        BitConverter.TryWriteBytes(wav.AsSpan(34, 2), (ushort)4);
+        Assert.Throws<FluesterException>(() => AudioUtil.ReadWav(wav));
+    }
+
+    [Fact]
     public void SpeechDetection()
     {
         Assert.False(AudioUtil.HasSpeech(Enumerable.Repeat(0.001f, 16000).ToArray(), 16000));
         Assert.True(AudioUtil.HasSpeech(Enumerable.Range(0, 16000).Select(i => (float)(Math.Sin(i * 0.2) * 0.3)).ToArray(), 16000));
+    }
+
+    [Fact]
+    public void DeadMicrophoneIsNotQuietRoom()
+    {
+        Assert.True(AudioUtil.IsDead(new float[16000]));
+        // Leises Rauschen und ein Bluetooth-Mikrofon, das erst nach einer Weile liefert, zählen als lebendig
+        Assert.False(AudioUtil.IsDead(Enumerable.Repeat(0.001f, 16000).ToArray()));
+        Assert.False(AudioUtil.IsDead(new float[16000].Append(-0.1f).ToArray()));
     }
 
     [Fact]
@@ -222,6 +262,8 @@ public class SettingsTests
         Assert.Equal(AppCategory.Code, AppCategorizer.Category("idea64.exe"));
         Assert.Equal(AppCategory.Code, AppCategorizer.Category("jetbrains-webstorm"));
         Assert.Equal(AppCategory.Email, AppCategorizer.Category("chrome", "Posteingang – Gmail"));
+        Assert.Equal(AppCategory.Work, AppCategorizer.Category("chrome", "Linear – Meine Aufgaben"));
+        Assert.Equal(AppCategory.Other, AppCategorizer.Category("chrome", "Lineare Algebra – Wikipedia"));
         Assert.Equal(AppCategory.Other, AppCategorizer.Category("notepad"));
         Assert.Equal(AppCategory.Work, AppCategorizer.Category("notepad.exe", null, new Dictionary<string, AppCategory> { ["Notepad"] = AppCategory.Work }));
     }
@@ -281,7 +323,27 @@ public class ApiTests
             OpenAICompatibleClient.Describe(401, """{"error":{"message":"Invalid API Key"}}"""));
 
     [Fact]
-    public void BadUrl() => Assert.Throws<FluesterException>(() => new OpenAICompatibleClient("", null).Url("/x"));
+    public void UnusableAnswersBecomeClearErrors()
+    {
+        // Leere Auswahl (Inhaltsfilter) statt „Index was out of range“
+        Assert.Throws<FluesterException>(() => OpenAICompatibleClient.ParseChat("""{"choices":[]}"""));
+        // Abgeschnitten: nie einen halben Text einfügen
+        Assert.Throws<FluesterException>(() => OpenAICompatibleClient.ParseChat("""{"choices":[{"finish_reason":"length","message":{"content":"Hallo, ich wo"}}]}"""));
+        Assert.Equal("Ganz", OpenAICompatibleClient.ParseChat("""{"choices":[{"finish_reason":"stop","message":{"content":"Ganz"}}]}"""));
+        // Webseite statt Schnittstelle (falsche Adresse, WLAN-Anmeldeseite) nicht als Diktat einfügen
+        Assert.Throws<FluesterException>(() => OpenAICompatibleClient.ParseTranscription("<!DOCTYPE html><html><body>Login</body></html>"));
+        Assert.Equal("Hallo", OpenAICompatibleClient.ParseTranscription("Hallo\n"));
+        // Gemini packt den Fehler in eine Liste
+        Assert.Equal("Server-Fehler 400: API key not valid", OpenAICompatibleClient.Describe(400, """[{"error":{"code":400,"message":"API key not valid"}}]"""));
+    }
+
+    [Fact]
+    public void BadUrl()
+    {
+        Assert.Throws<FluesterException>(() => new OpenAICompatibleClient("", null).Url("/x"));
+        // Ohne http:// liest .NET „localhost:“ als Protokoll
+        Assert.Throws<FluesterException>(() => new OpenAICompatibleClient("localhost:1234/v1", null).Url("/x"));
+    }
 }
 
 public class CustomHotkeyAndProviderTests

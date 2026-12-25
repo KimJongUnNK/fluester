@@ -35,18 +35,24 @@ sealed class TrayApp : ApplicationContext
         idleIcon = new Icon(AppIcon, SystemInformation.SmallIconSize);
         recordingIcon = Badge(idleIcon, Color.FromArgb(255, 59, 48));
         busyIcon = Badge(idleIcon, Color.FromArgb(255, 159, 10));
-        menu.Opening += (_, _) => BuildMenu();
+        // Cancel ist vorbelegt, solange das Menü leer ist – sonst bliebe der erste Rechtsklick ohne Wirkung
+        menu.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
         tray = new NotifyIcon { Icon = idleIcon, Text = "Flüster", Visible = true, ContextMenuStrip = menu };
         tray.MouseClick += (_, e) => { if (e.Button == MouseButtons.Left) ShowSettings(SettingsPage.General); };
         controller.StateChanged += RefreshIcon;
         controller.Start();
         RefreshIcon();
+        // Schon füllen, damit das erste Öffnen die Größe kennt und das Menü über der Taskleiste landet
+        try { BuildMenu(); }
+        catch (Exception e) { Log.Write("Menü: " + e.Message); }
 
         // Änderungen der Oberfläche (fluester-ui schreibt settings.json) sofort übernehmen – auf dem UI-Thread
         ui = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
         settingsWatcher = new SettingsFileWatcher(store, a => ui.Post(_ => a(), null), () => controller.Prewarm());
         lastLaunchAtLogin = store.Current.LaunchAtLogin;
         store.Changed += SyncAutostart;
+        try { Autostart.Repair(); }
+        catch (Exception e) { Log.Write("Autostart: " + e.Message); }
         uiChannel = new UiPipeServer(new WinUiHost(store, secrets, controller, ui));
         uiChannel.Start();
 
@@ -131,7 +137,8 @@ sealed class TrayApp : ApplicationContext
 
     void BuildMenu()
     {
-        menu.Items.Clear();
+        // Entsorgen statt nur entfernen – sonst bleiben bei jedem Öffnen die alten Untermenüs samt Fenstern liegen
+        foreach (var old in menu.Items.Cast<ToolStripItem>().ToArray()) old.Dispose();
         var s = store.Current;
         var st = history.Summary;
         // Kopfzeile: kleine graue Überschrift statt ausgegrautem Eintrag

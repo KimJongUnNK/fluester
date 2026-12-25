@@ -163,6 +163,15 @@ sealed class FlowBar : System.Windows.Forms.Form
 
     float Dpi => DeviceDpi / 96f;
 
+    /// <summary>Auf einem Bildschirm mit anderer Skalierung gelandet: Größe und Lage bestimmt <see cref="Render"/>, nicht das
+    /// Formular. Neu zeichnen, denn im Ruhezustand läuft keine Animation, die das nachholt.</summary>
+    protected override void OnDpiChanged(System.Windows.Forms.DpiChangedEventArgs e)
+    {
+        e.Cancel = true;
+        base.OnDpiChanged(e);
+        BeginInvoke(() => { if (phase != BarPhase.Hidden) Render(); });
+    }
+
     void Render()
     {
         if (!IsHandleCreated) return;
@@ -331,7 +340,7 @@ sealed class FlowBar : System.Windows.Forms.Form
                         g.DrawLine(pen, left + 8 * s, cy + 3.8f * s, left + 8 * s, cy + 3.9f * s);
                     }
                 }
-                DrawText(g, message, font, left + 26 * s, cy, Color.FromArgb(235, 255, 255, 255));
+                DrawText(g, message, font, left + 26 * s, cy, Color.FromArgb(235, 255, 255, 255), w - 50 * s);
                 break;
             }
         }
@@ -381,10 +390,18 @@ sealed class FlowBar : System.Windows.Forms.Form
         }
     }
 
-    static void DrawText(Graphics g, string text, Font font, float x, float cy, Color color)
+    static void DrawText(Graphics g, string text, Font font, float x, float cy, Color color, float maxWidth = float.MaxValue)
     {
         using var b = new SolidBrush(color);
         var size = g.MeasureString(text, font, PointF.Empty, StringFormat.GenericTypographic);
+        if (size.Width > maxWidth)
+        {
+            // Lange Fehlertexte (z. B. vom Server) mit „…“ kürzen, sonst laufen sie über den Rand der Leiste hinaus
+            // (Flags ersetzen: mit LineLimit aus GenericTypographic zeichnet GDI+ in genau passender Höhe gar nichts)
+            using var fmt = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            g.DrawString(text, font, b, new RectangleF(x, cy - size.Height / 2, maxWidth, size.Height), fmt);
+            return;
+        }
         g.DrawString(text, font, b, x, cy - size.Height / 2, StringFormat.GenericTypographic);
     }
 

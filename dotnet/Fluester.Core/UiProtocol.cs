@@ -77,15 +77,17 @@ public static class UiProtocol
     public static async Task<string> HandleAsync(string line, IUiHost host, CancellationToken ct = default)
     {
         JsonObject req;
+        string cmd;
         try
         {
             req = JsonNode.Parse(line) as JsonObject ?? throw new JsonException();
+            cmd = Str(req, "cmd");
         }
-        catch (JsonException)
+        // Doppelte Felder und kaputte Unicode-Zeichen fallen erst beim Zugriff auf
+        catch (Exception e) when (e is JsonException or ArgumentException or InvalidOperationException)
         {
             return Error("Ungültige Anfrage");
         }
-        var cmd = Str(req, "cmd");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(Timeout(cmd));
         try

@@ -4,7 +4,6 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using Fluester.Core;
 using Fluester.Engine;
-using Microsoft.Win32;
 
 namespace Fluester.Windows;
 
@@ -171,7 +170,19 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
 
     Task OnUi(Action a) => OnUi(() => { a(); return true; });
 
-    public override Task<UiStatus> StatusAsync(CancellationToken ct) => OnUi(() =>
+    public override async Task<UiStatus> StatusAsync(CancellationToken ct)
+    {
+        var status = await OnUi<UiStatus>(CurrentStatus);
+        var s = Store.Current;
+        if (s.MicrophoneId.Length == 0) return status;
+        // Geräte abfragen kann dauern – nicht auf dem UI-Thread und nicht länger, als die Oberfläche auf den Status wartet
+        bool connected = true;
+        try { connected = await Task.Run(() => AudioRecorder.IsConnected(s.MicrophoneId, s.MicrophoneName), ct).WaitAsync(TimeSpan.FromMilliseconds(700), ct); }
+        catch (TimeoutException) { }
+        return connected ? status : status with { Microphone = status.Microphone + " (nicht angeschlossen – nehme Systemstandard)" };
+    }
+
+    UiStatus CurrentStatus()
     {
         var s = Store.Current;
         var problems = new List<string>();
@@ -185,9 +196,10 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
         };
         var mic = s.MicrophoneId.Length == 0 ? "" : s.MicrophoneName.Length > 0 ? s.MicrophoneName : s.MicrophoneId;
         return new UiStatus(state, s.HotkeyLabel(), mic, problems, s.Engine.Label());
-    });
+    }
 
-    public override Task ReloadSettingsAsync(CancellationToken ct) => OnUi(() => Store.ReloadIfChanged());
+    // Wie der Dateibeobachter danach vorladen – der sieht nach diesem Einlesen keine Änderung mehr
+    public override Task ReloadSettingsAsync(CancellationToken ct) => OnUi(() => { if (Store.ReloadIfChanged()) controller.Prewarm(); });
 
     public override Task<IReadOnlyList<UiMic>> MicrophonesAsync(CancellationToken ct) => Task.Run<IReadOnlyList<UiMic>>(() =>
         AudioRecorder.Devices().Select(m => new UiMic(m.Id, m.Name, m.IsDefault, UiProtocol.LooksBluetooth(m.Id, m.Name))).ToList(), ct);
@@ -195,12 +207,17 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
     public override Task<UiMicTest> MicTestAsync(string id, double seconds, CancellationToken ct) => Task.Run(async () =>
     {
         using var r = new AudioRecorder();
-        r.Start(id, "");
+        // Name mitgeben: das gewählte Mikrofon an einem anderen USB-Port findet das Diktat auch wieder
+        var s = Store.Current;
+        r.Start(id, id == s.MicrophoneId ? s.MicrophoneName : "");
         if (id.Length > 0 && r.Missing) { r.Stop(); throw new FluesterException("Dieses Mikrofon ist nicht angeschlossen"); }
         float[] samples;
         try { await Task.Delay(TimeSpan.FromSeconds(seconds), ct); }
         finally { samples = r.Stop(); }
         if (samples.Length == 0) throw new FluesterException("Vom Mikrofon kommen keine Daten");
+        // Nur Nullen und gesperrt: den Grund nennen. Ohne Sperre ist es einfach still (Treiber filtern Raumgeräusche weg)
+        if (AudioUtil.IsDead(samples) && !MicrophoneAllowed())
+            throw new FluesterException("Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon");
         return UiProtocol.Measure(samples);
     }, ct);
 
@@ -221,22 +238,8 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
         return new UiKey((int)vkCode, string.IsNullOrWhiteSpace(keyName) ? $"Taste {vkCode}" : keyName, HotkeyCapture.JsonName(v.Choice));
     }
 
-    const string MicConsent = @"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone";
-
     /// <summary>Windows-Datenschutz: Mikrofon für das Gerät, für den Nutzer und für Desktop-Apps erlaubt?</summary>
-    static bool MicrophoneAllowed()
-    {
-        foreach (var (root, sub) in new[] { (Registry.LocalMachine, MicConsent), (Registry.CurrentUser, MicConsent), (Registry.CurrentUser, MicConsent + @"\NonPackaged") })
-        {
-            try
-            {
-                using var k = root.OpenSubKey(sub);
-                if (k?.GetValue("Value") is string v && v.Equals("Deny", StringComparison.OrdinalIgnoreCase)) return false;
-            }
-            catch { /* nicht lesbar = keine Sperre bekannt */ }
-        }
-        return true;
-    }
+    internal static bool MicrophoneAllowed() => !MicrophoneAccess.Denied();
 
     static bool Elevated
     {

@@ -140,6 +140,36 @@ static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindow(IntPtr hWnd);
 
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int size, out int needed);
+
+    /// <summary>Läuft das Programm hinter dem Fenster als Administrator? Nicht feststellbar = nein.</summary>
+    public static bool IsElevated(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out var pid);
+        IntPtr process = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            if (!OpenProcessToken(process, 0x0008, out var token)) return false;   // TOKEN_QUERY
+            try { return GetTokenInformation(token, 20, out int elevated, sizeof(int), out _) && elevated != 0; }   // TokenElevation
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
     public static string ClassName(IntPtr hwnd)
     {
         var sb = new StringBuilder(256);
@@ -227,5 +257,54 @@ static partial class Native
         DwmSetWindowAttribute(hwnd, 33, ref round, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
         int color = border.R | border.G << 8 | border.B << 16;  // COLORREF 0x00BBGGRR
         DwmSetWindowAttribute(hwnd, 34, ref color, sizeof(int)); // DWMWA_BORDER_COLOR
+    }
+}
+
+/// <summary>Fragt Windows selbst, ob Desktop-Apps das Mikrofon benutzen dürfen (WinRT DeviceAccessInformation, ohne die
+/// 25 MB großen WinRT-Bibliotheken). Die Registry (ConsentStore) taugt dafür nicht: neuere Windows-Versionen pflegen sie
+/// nicht mehr, dort kann „Deny“ stehen, obwohl in den Einstellungen alles an ist.</summary>
+static unsafe class MicrophoneAccess
+{
+    [DllImport("combase.dll")]
+    static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string s, int length, out IntPtr hstring);
+
+    [DllImport("combase.dll")]
+    static extern int WindowsDeleteString(IntPtr hstring);
+
+    [DllImport("combase.dll")]
+    static extern int RoGetActivationFactory(IntPtr classId, in Guid iid, out IntPtr factory);
+
+    static readonly Guid Statics = new("574BD3D3-5F30-45CD-8A94-724FE5973084"); // IDeviceAccessInformationStatics
+
+    /// <summary>true nur, wenn Windows den Zugriff ausdrücklich verweigert. Unbekannt oder Fehler = keine Sperre behaupten.</summary>
+    public static bool Denied() => Status() is 2 or 3; // DeniedByUser, DeniedBySystem
+
+    /// <summary>0 = unbekannt, 1 = erlaubt, 2 = vom Nutzer, 3 = vom System verweigert, −1 = nicht abfragbar.</summary>
+    public static int Status()
+    {
+        const string name = "Windows.Devices.Enumeration.DeviceAccessInformation";
+        const int audioCapture = 1;
+        IntPtr cls = 0, factory = 0, info = 0;
+        try
+        {
+            if (WindowsCreateString(name, name.Length, out cls) < 0 || RoGetActivationFactory(cls, Statics, out factory) < 0) return -1;
+            // Plätze 0–5: IUnknown und IInspectable. Danach CreateFromId, CreateFromDeviceClassId, CreateFromDeviceClass …
+            var create = (delegate* unmanaged[Stdcall]<IntPtr, int, IntPtr*, int>)(*(void***)factory)[8];
+            if (create(factory, audioCapture, &info) < 0 || info == 0) return -1;
+            // … bzw. add_AccessChanged, remove_AccessChanged, get_CurrentStatus
+            var current = (delegate* unmanaged[Stdcall]<IntPtr, int*, int>)(*(void***)info)[8];
+            int status;
+            return current(info, &status) < 0 ? -1 : status;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return -1;
+        }
+        finally
+        {
+            if (info != 0) Marshal.Release(info);
+            if (factory != 0) Marshal.Release(factory);
+            if (cls != 0) WindowsDeleteString(cls);
+        }
     }
 }

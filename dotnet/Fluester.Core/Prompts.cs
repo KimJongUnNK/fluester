@@ -59,7 +59,8 @@ public static class Prompts
         var t = output.Trim();
         int think = t.IndexOf("</think>", StringComparison.Ordinal);
         if (think >= 0) t = t[(think + "</think>".Length)..].Trim();
-        if (t.StartsWith("```"))
+        if (t.StartsWith("```") && !t.Contains('\n')) t = t.Trim('`').Trim();
+        else if (t.StartsWith("```"))
         {
             var lines = t.Split('\n').ToList();
             lines.RemoveAt(0);
@@ -92,7 +93,7 @@ public static class Prompts
         if (t.Length == 0 && inWords > 3) return null;
         var refusals = new[] { "ich kann", "als ki", "as an ai", "i can't", "i cannot", "entschuldigung, aber", "sorry, but", "ich habe keinen zugriff" };
         var low = t.ToLowerInvariant();
-        if (refusals.Any(r => low.StartsWith(r)) && !input.ToLowerInvariant().StartsWith(low[..Math.Min(8, low.Length)])) return null;
+        if (refusals.Any(r => low.StartsWith(r)) && !input.ToLowerInvariant().Contains(low[..Math.Min(8, low.Length)])) return null;
         return t;
     }
 }

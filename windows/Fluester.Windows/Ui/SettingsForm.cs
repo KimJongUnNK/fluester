@@ -62,7 +62,8 @@ sealed class SettingsForm : Form
             };
             b.FlatAppearance.BorderSize = 0;
             b.FlatAppearance.MouseOverBackColor = Theme.Selected;
-            b.Click += (_, _) => Show(page);
+            // Wartet noch „Eigene Taste …“, abbrechen – sonst würde die nächste Taste auf der neuen Seite zur Diktat-Taste
+            b.Click += (_, _) => { controller.CancelHotkeyCapture(); Show(page); };
             navButtons[page] = b;
             nav.Controls.Add(b);
         }
@@ -507,7 +508,14 @@ sealed class ModelRow : TableLayoutPanel
         ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
         pick = new RadioButton { Text = $"{model.Name}  ·  {model.SizeMB} MB", AutoSize = true, ForeColor = Theme.Text, Font = Theme.Bold };
         pick.Checked = store.Current.WhisperModelId == model.Id;
-        pick.CheckedChanged += (_, _) => { if (pick.Checked) { store.Update(s => s.WhisperModelId = model.Id); changed(); } };
+        pick.CheckedChanged += (_, _) =>
+        {
+            if (!pick.Checked) return;
+            // Jeder Knopf sitzt in seiner eigenen Zeile – Windows schaltet die anderen Modelle deshalb nicht selbst ab
+            if (Parent != null) foreach (var row in Parent.Controls.OfType<ModelRow>()) if (row != this) row.pick.Checked = false;
+            store.Update(s => s.WhisperModelId = model.Id);
+            changed();
+        };
         var left = new FlowLayoutPanel { FlowDirection = FlowDirection.TopDown, AutoSize = true, WrapContents = false, BackColor = Color.Transparent };
         left.Controls.Add(pick);
         left.Controls.Add(new Label { Text = model.Note, AutoSize = true, ForeColor = Theme.Secondary, Font = Theme.Small, Margin = new Padding(20, 0, 0, 4) });
@@ -609,13 +617,14 @@ sealed class ProviderEditor : Card
         Row("Server-Adresse", url);
         Row("Modell", model);
         Row("API-Schlüssel", key, "Wird verschlüsselt gespeichert (nur dein Windows-Konto kann ihn lesen).");
-        url.Leave += (_, _) => { cfg.BaseUrl = url.Text.Trim(); changed(cfg); };
-        model.Leave += (_, _) => { cfg.Model = model.Text.Trim(); changed(cfg); };
+        // Validated statt Leave: kommt auch bei Enter (Standardknopf) und beim Schließen des Fensters – sonst wäre die Eingabe weg
+        url.Validated += (_, _) => { cfg.BaseUrl = url.Text.Trim(); changed(cfg); };
+        model.Validated += (_, _) => { cfg.Model = model.Text.Trim(); changed(cfg); };
         model.SelectionChangeCommitted += (_, _) =>
         {
             if (model.SelectedItem is string m) { cfg.Model = m; changed(cfg); }
         };
-        key.Leave += (_, _) => secrets.Set(cfg.ProviderId, key.Text);
+        key.Validated += (_, _) => secrets.Set(cfg.ProviderId, key.Text);
         var test = Theme.SecondaryButton("Verbindung testen");
         test.Click += async (_, _) =>
         {

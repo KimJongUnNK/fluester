@@ -35,8 +35,9 @@ public static class AudioUtil
         while (pos + 8 <= bytes.Length)
         {
             var id = System.Text.Encoding.ASCII.GetString(bytes, pos, 4);
-            int size = BitConverter.ToInt32(bytes, pos + 4);
             int body = pos + 8;
+            // Ohne Vorzeichen: Beim Schreiben in eine Pipe steht als Länge 0xFFFFFFFF
+            int size = (int)Math.Min(BitConverter.ToUInt32(bytes, pos + 4), (uint)(bytes.Length - body));
             if (id == "fmt ")
             {
                 format = BitConverter.ToUInt16(bytes, body);
@@ -47,8 +48,8 @@ public static class AudioUtil
             }
             else if (id == "data")
             {
-                size = Math.Min(size, bytes.Length - body);
                 int bytesPer = bits / 8;
+                if (bytesPer == 0 || channels == 0) throw new FluesterException($"WAV-Format nicht unterstützt ({bits} Bit)");
                 int frames = size / (bytesPer * channels);
                 mono = new float[frames];
                 for (int f = 0; f < frames; f++)
@@ -110,6 +111,15 @@ public static class AudioUtil
         double rms = Math.Sqrt(sum / samples.Length);
         double db = 20 * Math.Log10(Math.Max(rms, 1e-6));
         return (float)Math.Clamp((db + 55) / 45, 0, 1);
+    }
+
+    /// <summary>Kommt gar kein Signal an? Gesperrt, stummgeschaltet, falsches Mikrofon – oder nichts gesagt: Treiber mit
+    /// Geräuschfilter (Realtek, Nahimic) liefern ohne Sprache glatte Nullen. Kein Beweis für eine Sperre.</summary>
+    public static bool IsDead(ReadOnlySpan<float> samples)
+    {
+        foreach (var s in samples)
+            if (Math.Abs(s) >= 0.0005f) return false;
+        return true;
     }
 
     /// <summary>Hat die Aufnahme überhaupt Sprache? Verhindert Halluzinationen bei Stille.</summary>

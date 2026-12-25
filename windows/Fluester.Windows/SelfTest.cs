@@ -53,6 +53,7 @@ static class SelfTest
             BarTest();
             SecretsTest();
             AutostartTest();
+            Log("Mikrofon-Freigabe: " + MicrophoneAccess.Status() switch { 0 => "unbekannt", 1 => "erlaubt", 2 => "vom Nutzer gesperrt", 3 => "vom System gesperrt", _ => "nicht abfragbar" });
             Log("Mikrofone: " + string.Join(", ", AudioRecorder.Devices().Select(d => d.Name).DefaultIfEmpty("keine")));
             HookTest(insertRequired);
             InsertTest(insertRequired);
@@ -113,11 +114,12 @@ static class SelfTest
     static void AutostartTest()
     {
         Log("Autostart:");
-        bool was = Autostart.IsEnabled;
+        // Den Eintrag selbst merken: Er gehört meist der installierten Kopie, nicht der gerade getesteten
+        var was = Autostart.Command;
         Autostart.Set(true);
         bool on = Autostart.IsEnabled;
-        Autostart.Set(was);
-        Check(on && Autostart.IsEnabled == was, "Registry-Eintrag setzen und zurücksetzen");
+        Autostart.Command = was;
+        Check(on && Autostart.Command == was, "Registry-Eintrag setzen und zurücksetzen");
     }
 
     static void HookTest(bool required)

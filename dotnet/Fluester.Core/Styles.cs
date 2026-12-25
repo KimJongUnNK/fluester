@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Fluester.Core;
 
 /// <summary>Schreibstil je nach App.</summary>
@@ -156,7 +158,8 @@ public static class AppCategorizer
         {
             var t = windowTitle.ToLowerInvariant();
             foreach (var (hint, cat) in TitleHints)
-                if (t.Contains(hint)) return cat;
+                // Ganzes Wort: „Lineare Algebra“ ist nicht Linear
+                if (Regex.IsMatch(t, @"(?<!\p{L})" + Regex.Escape(hint) + @"(?!\p{L})")) return cat;
         }
         return AppCategory.Other;
     }

@@ -38,6 +38,8 @@ pub struct UiState {
     pub try_text: String,
     pub try_result: Shared<Value>,
     pub perms: Shared<Value>,
+    /// Letzte fertige Antwort auf `permissions` – während neu gefragt wird, bleibt sie stehen
+    pub perms_seen: crate::net::Job<Value>,
     pub perms_at: Option<std::time::Instant>,
     pub update: Shared<Value>,
     pub install: Shared<Value>,

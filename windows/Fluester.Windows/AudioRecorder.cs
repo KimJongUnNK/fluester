@@ -44,6 +44,18 @@ sealed class AudioRecorder : IDisposable
         return list;
     }
 
+    /// <summary>Ist das gewählte Mikrofon da – notfalls unter neuer Id (anderer USB-Port oder Hub)?</summary>
+    public static bool IsConnected(string id, string name)
+    {
+        try
+        {
+            using var en = new MMDeviceEnumerator();
+            if (en.GetDevice(id).State == DeviceState.Active) return true;
+        }
+        catch { /* Id unbekannt */ }
+        return MicrophoneParser.Find(Devices(), id, name) != null;
+    }
+
     static bool IsMuted(MMDevice d)
     {
         try { return d.AudioEndpointVolume.Mute; } catch { return false; }
@@ -180,8 +192,14 @@ sealed class AudioRecorder : IDisposable
     }
 
     /// <summary>Mikrofon mitten im Diktat weg: einmal auf den Systemstandard wechseln und weiter aufnehmen,
-    /// statt den Rest still zu verlieren.</summary>
+    /// statt den Rest still zu verlieren. Unter startGate: sonst könnte der Ersatz erst fertig öffnen, wenn schon das
+    /// nächste Diktat läuft, und dessen Mikrofon verdrängen.</summary>
     void Recover(WasapiCapture dead)
+    {
+        lock (startGate) RecoverLocked(dead);
+    }
+
+    void RecoverLocked(WasapiCapture dead)
     {
         lock (gate)
         {
@@ -198,9 +216,6 @@ sealed class AudioRecorder : IDisposable
             Selected = null;
             Missing = true;
             Log.Write($"Weiter mit „{d.FriendlyName}“");
-            bool late;
-            lock (gate) late = stopping;
-            if (late) Dispose(TakeCapture());
         }
         catch (Exception e)
         {

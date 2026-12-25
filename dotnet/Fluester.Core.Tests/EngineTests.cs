@@ -1,6 +1,20 @@
+using System.Runtime.CompilerServices;
 using Fluester.Engine;
 
 namespace Fluester.Core.Tests;
+
+/// <summary>Alle Tests laufen in einem eigenen Temp-Ordner – sonst landen ihre Meldungen („settings.json nicht lesbar“ …)
+/// im echten Protokoll des Nutzers.</summary>
+static class TestIsolation
+{
+    [ModuleInitializer]
+    internal static void Init()
+    {
+        var home = Directory.CreateTempSubdirectory("fluester-test-home-").FullName;
+        Environment.SetEnvironmentVariable("FLUESTER_HOME", home);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => { try { Directory.Delete(home, true); } catch { } };
+    }
+}
 
 public sealed class TempHome : IDisposable
 {
@@ -40,6 +54,51 @@ public class EngineTests
         Assert.Equal(2000, store.Items.Count);
         Assert.Equal("Nr 2004", store.Items[0].Text);
         Assert.Equal("Nr 2004", new HistoryStore(file).Last!.Text);
+    }
+
+    [Fact]
+    public void LogAndDataStayInTheTestFolder() =>
+        Assert.StartsWith(Path.GetTempPath(), Paths.LogFile);
+
+    [Fact]
+    public void HistoryDeletedInTheUiStaysDeleted()
+    {
+        using var h = new TempHome();
+        var file = Path.Combine(h.Dir, "history.json");
+        var store = new HistoryStore(file);
+        store.Add(new HistoryItem { Text = "Geheim" });
+        store.Add(new HistoryItem { Text = "Bleibt" });
+        // Die Oberfläche löscht einen Eintrag direkt in der Datei (Temp-Datei, dann umbenennen)
+        var arr = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(file))!.AsArray();
+        arr.RemoveAt(1);
+        File.WriteAllText(file + ".ui-tmp", arr.ToJsonString());
+        File.Move(file + ".ui-tmp", file, overwrite: true);
+        Assert.Equal("Bleibt", Assert.Single(store.Items).Text);
+        store.Add(new HistoryItem { Text = "Neu" });
+        Assert.Equal(new[] { "Neu", "Bleibt" }, new HistoryStore(file).Items.Select(i => i.Text));
+        // „Alles löschen“
+        File.WriteAllText(file, "[]");
+        Assert.Null(store.Last);
+        store.Add(new HistoryItem { Text = "Danach" });
+        Assert.Equal("Danach", Assert.Single(new HistoryStore(file).Items).Text);
+    }
+
+    [Fact]
+    public void HistoryLockedAtStartIsNotOverwritten()
+    {
+        if (!OperatingSystem.IsWindows()) return; // Sperren gelten nur unter Windows für andere Leser
+        using var h = new TempHome();
+        var file = Path.Combine(h.Dir, "history.json");
+        new HistoryStore(file).Add(new HistoryItem { Text = "Alt" });
+        HistoryStore store;
+        // Virenscanner oder Sicherung hält die Datei beim Autostart kurz fest
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            store = new HistoryStore(file);
+            store.Add(new HistoryItem { Text = "Währenddessen" });
+        }
+        store.Add(new HistoryItem { Text = "Neu" });
+        Assert.Equal(new[] { "Neu", "Währenddessen", "Alt" }, new HistoryStore(file).Items.Select(i => i.Text));
     }
 
     [Fact]
@@ -102,6 +161,7 @@ public class EngineTests
     public void MissingModelGivesClearError()
     {
         using var h = new TempHome();
+        var before = Environment.GetEnvironmentVariable("FLUESTER_HOME");
         Environment.SetEnvironmentVariable("FLUESTER_HOME", h.Dir);
         try
         {
@@ -112,7 +172,7 @@ public class EngineTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("FLUESTER_HOME", null);
+            Environment.SetEnvironmentVariable("FLUESTER_HOME", before);
         }
     }
 }

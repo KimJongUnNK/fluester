@@ -46,7 +46,7 @@ public class UpdatesTests
     /// <summary>Kleiner HTTP-Server für die Release-Dateien.</summary>
     sealed class Server : IDisposable
     {
-        readonly HttpListener listener = new();
+        readonly HttpListener listener = null!;
         public readonly Dictionary<string, byte[]> Files = new();
         public readonly string Base;
 
@@ -56,7 +56,9 @@ public class UpdatesTests
             for (int i = 0; i < 20 && port == 0; i++)
             {
                 var p = Random.Shared.Next(20000, 60000);
-                try { listener.Prefixes.Clear(); listener.Prefixes.Add($"http://127.0.0.1:{p}/"); listener.Start(); port = p; }
+                // Belegter oder gesperrter Port: der Listener ist danach verworfen, also je Versuch ein neuer
+                listener = new HttpListener();
+                try { listener.Prefixes.Add($"http://127.0.0.1:{p}/"); listener.Start(); port = p; }
                 catch (HttpListenerException) { }
             }
             Base = $"http://127.0.0.1:{port}";

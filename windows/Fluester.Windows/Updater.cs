@@ -58,7 +58,7 @@ static class Updater
         param([int]$ProcessId, [string]$Zip, [string]$Dir, [string]$LogFile, [string]$Restart = '1')
         $ErrorActionPreference = 'Stop'
         Set-Location ([IO.Path]::GetTempPath())
-        function Log($m) { try { Add-Content -Path $LogFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' Update: ' + $m) } catch { } }
+        function Log($m) { try { Add-Content -Path $LogFile -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' Update: ' + $m) } catch { } }
         $work = Split-Path $Zip -Parent
         $old = "$Dir.alt"
         $exe = Join-Path $Dir 'Fluester.exe'
@@ -66,6 +66,8 @@ static class Updater
             # Warten, bis Fluester beendet ist (Programmdateien sind sonst gesperrt)
             try { Wait-Process -Id $ProcessId -Timeout 30 -ErrorAction SilentlyContinue } catch { }
             if (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) { Stop-Process -Id $ProcessId -Force; Start-Sleep -Milliseconds 500 }
+            # Oberflaeche aus diesem Ordner, die Fluester nicht (mehr) kennt, z. B. nach einem Absturz - sie sperrt den Ordner
+            Get-Process -Name 'fluester-ui' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq (Join-Path $Dir 'fluester-ui.exe') } | Stop-Process -Force -ErrorAction SilentlyContinue
             $out = Join-Path $work 'neu'
             if (Test-Path $out) { Remove-Item $out -Recurse -Force }
             # Entpacken: .NET-ZipFile direkt (Expand-Archive scheitert je nach Modulversion), sonst tar.exe von Windows
@@ -80,7 +82,7 @@ static class Updater
                 if ($LASTEXITCODE -ne 0) { throw ('tar fehlgeschlagen: ' + $LASTEXITCODE) }
             }
             if (-not (Test-Path (Join-Path $out 'Fluester.exe'))) { throw 'Fluester.exe fehlt im Paket' }
-            if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+            if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
             # Umbenennen kann kurz scheitern (Virenscanner, Explorer) - ein paar Mal versuchen
             for ($i = 0; $i -lt 20; $i++) {
                 try { Rename-Item -LiteralPath $Dir -NewName (Split-Path $old -Leaf); break }
@@ -89,28 +91,34 @@ static class Updater
             try {
                 New-Item -ItemType Directory -Path $Dir -Force | Out-Null
                 Copy-Item -Path (Join-Path $out '*') -Destination $Dir -Recurse -Force
-                if (-not (Test-Path $exe)) { throw 'Kopieren unvollstaendig' }
+                if (-not (Test-Path -LiteralPath $exe)) { throw 'Kopieren unvollstaendig' }
             } catch {
-                Log ('Kopieren fehlgeschlagen, stelle alte Version wieder her: ' + $_)
-                if (Test-Path $Dir) { Remove-Item $Dir -Recurse -Force }
-                Rename-Item -LiteralPath $old -NewName (Split-Path $Dir -Leaf)
-                throw
+                $err = $_
+                Log ('Kopieren fehlgeschlagen, stelle alte Version wieder her: ' + $err)
+                # Der Virenscanner haelt frisch kopierte Dateien kurz fest - auch das Zurueckholen ein paar Mal versuchen
+                for ($i = 0; $i -lt 20; $i++) {
+                    try {
+                        if (Test-Path -LiteralPath $Dir) { Remove-Item -LiteralPath $Dir -Recurse -Force }
+                        Rename-Item -LiteralPath $old -NewName (Split-Path $Dir -Leaf); break
+                    } catch { if ($i -eq 19) { throw }; Start-Sleep -Milliseconds 500 }
+                }
+                throw $err
             }
             # Deinstallations-Skript der Installation behalten
             $u = Join-Path $old 'uninstall.ps1'
-            if (Test-Path $u) { Copy-Item $u $Dir -Force }
-            Get-ChildItem $Dir -Recurse -File | Unblock-File
-            Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $u) { Copy-Item -LiteralPath $u -Destination $Dir -Force }
+            Get-ChildItem -LiteralPath $Dir -Recurse -File | Unblock-File
+            Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue
             $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fluester'
             $entry = Get-ItemProperty -Path $key -ErrorAction SilentlyContinue
             if ($entry -and $entry.InstallLocation -eq $Dir) {
-                Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value (Get-Item $exe).VersionInfo.ProductVersion
+                Set-ItemProperty -Path $key -Name 'DisplayVersion' -Value (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
             }
-            Log ('fertig: ' + (Get-Item $exe).VersionInfo.ProductVersion)
+            Log ('fertig: ' + (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion)
         } catch {
             Log ('fehlgeschlagen: ' + $_)
         } finally {
-            if ($Restart -eq '1' -and (Test-Path $exe)) { Start-Process -FilePath $exe }
+            if ($Restart -eq '1' -and (Test-Path -LiteralPath $exe)) { Start-Process -FilePath $exe }
             # Paket und Skript aufraeumen (das Skript ist schon geladen)
             Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue
         }

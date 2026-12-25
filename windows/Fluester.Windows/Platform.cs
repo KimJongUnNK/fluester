@@ -23,20 +23,33 @@ static class Autostart
     const string Key = @"Software\Microsoft\Windows\CurrentVersion\Run";
     const string Name = "Fluester";
 
-    public static bool IsEnabled
+    public static bool IsEnabled => Command != null;
+
+    /// <summary>Der Eintrag, wie er in der Registry steht (null = keiner) – kann zu einer anderen Kopie von Flüster gehören.</summary>
+    public static string? Command
     {
         get
         {
             using var k = Registry.CurrentUser.OpenSubKey(Key);
-            return k?.GetValue(Name) is string;
+            return k?.GetValue(Name) as string;
+        }
+        set
+        {
+            using var k = Registry.CurrentUser.CreateSubKey(Key);
+            if (value != null) k.SetValue(Name, value);
+            else k.DeleteValue(Name, false);
         }
     }
 
-    public static void Set(bool on)
+    public static void Set(bool on) => Command = on ? $"\"{Environment.ProcessPath}\" --background" : null;
+
+    /// <summary>Zeigt der Eintrag auf eine Fluester.exe, die es nicht mehr gibt (Ordner verschoben, ZIP woanders entpackt),
+    /// auf diese hier umstellen – sonst startet nichts mit Windows, obwohl der Schalter an ist.</summary>
+    public static void Repair()
     {
-        using var k = Registry.CurrentUser.CreateSubKey(Key);
-        if (on) k.SetValue(Name, $"\"{Environment.ProcessPath}\" --background");
-        else k.DeleteValue(Name, false);
+        if (Command is not { } c || !c.StartsWith('"')) return;
+        int end = c.IndexOf('"', 1);
+        if (end > 1 && !File.Exists(c[1..end])) Set(true);
     }
 }
 

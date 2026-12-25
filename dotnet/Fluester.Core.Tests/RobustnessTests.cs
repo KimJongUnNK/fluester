@@ -45,6 +45,20 @@ public class RobustnessTests
     }
 
     [Fact]
+    public void BrokenHandEditIsBackedUpBeforeTheAppSaves()
+    {
+        using var h = new TempHome();
+        var file = Path.Combine(h.Dir, "settings.json");
+        File.WriteAllText(file, Valid);
+        var store = new SettingsStore(file);
+        // Neue Einträge von Hand ergänzt, Tippfehler drin – dann speichert die App selbst etwas
+        File.WriteAllText(file, Valid.Replace("[ { \"term\": \"Beeni\" } ]", "[ { \"term\": \"Beeni\" } { \"term\": \"Handarbeit\" } ]"));
+        store.Update(s => s.MicrophoneName = "Yeti");
+        Assert.Contains("Handarbeit", File.ReadAllText(Assert.Single(Directory.GetFiles(h.Dir, "settings.json.kaputt-*"))));
+        Assert.Equal("Beeni", new SettingsStore(file).Current.Dictionary[0].Term);
+    }
+
+    [Fact]
     public void NullEntriesInSettingsDoNotCrashLater()
     {
         Assert.True(Settings.TryFromJson("""
@@ -156,6 +170,67 @@ public class RobustnessTests
         Assert.Equal("1. We go home\n2. We eat", Rules("First we go home, second we eat"));
         Assert.Equal("Ich brauche:\n1. Milch\n2. Brot\n3. Eier", Rules("Ich brauche erstens Milch zweitens Brot und drittens Eier"));
     }
+
+    [Theory]
+    // „streich das“ mit Objekt oder Verneinung ist Inhalt – früher war der halbe Satz weg
+    [InlineData("Bitte vergiss das nicht.", "Bitte vergiss das nicht.")]
+    [InlineData("Vergiss das Meeting morgen nicht.", "Vergiss das Meeting morgen nicht.")]
+    [InlineData("Streich das Treffen aus dem Kalender.", "Streich das Treffen aus dem Kalender.")]
+    [InlineData("Wir sehen uns morgen. Don't forget that.", "Wir sehen uns morgen. Don't forget that.")]
+    [InlineData("Vergiss das nicht. Ich nehme den Bus, streich das, ich nehme das Rad.", "Vergiss das nicht. Ich nehme das Rad.")]
+    [InlineData("Ich komme morgen, scratch that.", "")]
+    // Punkt in Datum, Uhrzeit und Abkürzung ist kein Satzende
+    [InlineData("Das Treffen ist am 3. Mai. Streich das. Das Treffen ist am 4. Mai.", "Das Treffen ist am 4. Mai.")]
+    [InlineData("Hallo Paul. Wir starten um 15.30 Uhr, streich das, wir telefonieren.", "Hallo Paul. Wir telefonieren.")]
+    [InlineData("Ich treffe Dr. Müller, streich das, ich treffe Frau Huber.", "Ich treffe Frau Huber.")]
+    [InlineData("Wir treffen uns um 4. Ich nehme den Bus, streich das, Ich nehme das Rad.", "Wir treffen uns um 4. Ich nehme das Rad.")]
+    [InlineData("Ich komme am 3. Mai, ich meine am 4. Mai.", "Ich komme am 4. Mai.")]
+    // Zahl ersetzt nur eine Zahl, nicht das Wort dahinter („Das kostet 5 6“)
+    [InlineData("Wir brauchen 5 Stühle, ich meine 6.", "Wir brauchen 5 Stühle, ich meine 6.")]
+    [InlineData("Das kostet 3,50 Euro, ich meine 4,50 Euro.", "Das kostet 3,50 Euro, ich meine 4,50 Euro.")]
+    [InlineData("Das kostet 3.50 Euro, ich meine 4.50 Euro.", "Das kostet 3.50 Euro, ich meine 4.50 Euro.")]
+    [InlineData("Das kostet 3,50, ich meine 4,50.", "Das kostet 4,50.")]
+    [InlineData("Das kostet ca. 5 Euro, ich meine ca. 6 Euro.", "Das kostet ca. 6 Euro.")]
+    [InlineData("Wir sind fünf, ich meine sechs.", "Wir sind sechs.")]
+    public void SelfCorrectionsDoNotEatContent(string said, string expected) => Assert.Equal(expected, Rules(said));
+
+    [Theory]
+    [InlineData("Hat er ihr ihr Buch gegeben?", "Hat er ihr ihr Buch gegeben?")]
+    [InlineData("I gave her her book.", "I gave her her book.")]
+    [InlineData("Please call nine one one now.", "Please call nine one one now.")]
+    [InlineData("Die Nummer ist eins eins null.", "Die Nummer ist eins eins null.")]
+    [InlineData("Das ERM zeigt alle Tabellen.", "Das ERM zeigt alle Tabellen.")]
+    [InlineData("Er kam früher, um, wie besprochen, die Pläne zu holen.", "Er kam früher, um, wie besprochen, die Pläne zu holen.")]
+    [InlineData("Das Ergebnis ist 5*3*2 Euro.", "Das Ergebnis ist 5*3*2 Euro.")]
+    public void RealWordsAreNotFillers(string said, string expected) => Assert.Equal(expected, Heard(said));
+
+    [Theory]
+    [InlineData("Was brauchen wir? Erstens Milch, zweitens Brot.", "Was brauchen wir?\n1. Milch\n2. Brot")]
+    [InlineData("Einkauf neue Zeile erstens Milch, zweitens Brot", "Einkauf\n1. Milch\n2. Brot")]
+    [InlineData("First of all, we need money, second of all, we need time", "1. We need money\n2. We need time")]
+    public void ListIntroStaysClean(string said, string expected) => Assert.Equal(expected, Rules(said));
+
+    [Theory]
+    [InlineData("Das läuft mit .NET und einer .env Datei.", "Das läuft mit .NET und einer .env Datei.")]
+    [InlineData(".env Dateien nie hochladen.", ".env Dateien nie hochladen.")]
+    [InlineData("iPhone laden. eBay prüfen.", "iPhone laden. eBay prüfen.")]
+    [InlineData("Erstens iPhone, zweitens milch", "1. iPhone\n2. Milch")]
+    [InlineData("max@example.com ist meine Adresse.", "max@example.com ist meine Adresse.")]
+    [InlineData("e-Mail kommt gleich.", "E-Mail kommt gleich.")]
+    [InlineData("Das ist gut .", "Das ist gut.")]
+    public void NamesKeepTheirSpelling(string said, string expected) => Assert.Equal(expected, Rules(said));
+
+    [Fact]
+    public void LinksSurviveTheVeryCasualStyle() =>
+        Assert.Equal("schau mal https://youtu.be/dQw4w9WgXcQ an",
+            TextPipeline.RuleBased("Schau mal https://youtu.be/dQw4w9WgXcQ an.", new CleanupOptions(Style: WritingStyle.VeryCasual)));
+
+    [Theory]
+    [InlineData("Wie geht es dir, Fragezeichen?", "Wie geht es dir?")]
+    [InlineData("Wichtig Doppelpunkt: morgen kommen", "Wichtig: morgen kommen.")]
+    [InlineData("Die E Bindestrich Mail ist da", "Die E-Mail ist da.")]
+    public void SpokenPunctuationIsNotDoubled(string said, string expected) =>
+        Assert.Equal(expected, TextPipeline.RuleBased(said, new CleanupOptions(SpokenPunctuation: true)));
 
     [Fact]
     public void DottedAbbreviationsDoNotStartASentence()

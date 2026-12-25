@@ -2,6 +2,24 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.6.1] – 2026-12-25
+
+Fehlerbehebungen für Windows. Für macOS gibt es diese Version nicht – dort bitte bei der installierten bleiben, bis die nächste erscheint.
+
+- **Kein Terminal mehr (Windows):** Neben den Einstellungen und der Einrichtung öffnete sich ein Konsolenfenster; schloss man es, war auch die Oberfläche weg.
+- **Kein falsches „Mikrofon gesperrt“ mehr (Windows):** Die Seite „Berechtigungen“ meldete das Mikrofon als gesperrt, obwohl es in Windows erlaubt war – sie las einen veralteten Eintrag. Jetzt fragt Flüster Windows direkt.
+- **Stille richtig benannt:** Kommt beim Diktat oder Mikrofontest gar kein Ton an, steht dort „Nichts gehört“ mit einem Tipp statt einer irreführenden Meldung.
+- **Erstes Diktat schneller:** Mit Grafikkarte dauerte das erste Diktat nach dem Start mehrere Sekunden länger als alle weiteren. Flüster bereitet die Karte jetzt schon beim Start vor.
+- **Ehrlicher Status:** „Bereit“ und „Fertig!“ erscheinen erst, wenn Modell oder Schlüssel und Mikrofon wirklich da sind. Sonst steht dort, was noch fehlt.
+- **Verlauf:** In den Einstellungen gelöschte Diktate kamen beim nächsten Diktat zurück. War die Datei beim Start kurz gesperrt, konnte der ganze Verlauf verloren gehen.
+- **Einstellungen und Schlüssel:** Oberfläche und App überschreiben sich nicht mehr gegenseitig. Ein neuer API-Schlüssel ging verloren, wenn man danach auf der anderen Seite „Verbindung testen“ klickte oder das Fenster gleich schloss.
+- **Einfügen (Windows):** Wechselt man während der Erkennung das Fenster, landet der Text in der Zwischenablage statt im falschen Programm. Der vorherige Inhalt der Zwischenablage bleibt besser erhalten.
+- **Taste und Leiste (Windows):** Hängende Tasten nach dem Aufnehmen einer eigenen Taste, AltGr als linke Strg-Taste und eine stehen gebliebene Leiste behoben.
+- **Text:** „Vergiss das nicht“ löscht keinen Satz mehr – „streich das“ gilt nur noch als eigener Einwurf zwischen Satzzeichen. Zahlen („eins eins null“, „5 Stühle, ich meine 6“), Datum, Uhrzeit, „iPhone“, „.NET“ und Links bleiben heil.
+- **KI-Bereinigung:** Abgeschnittene Antworten und Webseiten statt Antworten (falsche Adresse, WLAN-Anmeldung) werden nicht mehr eingefügt.
+- **Modelle laden:** „Abbrechen“ wirkt sofort, hängende Verbindungen enden nach einer Minute, langsame werden nicht mehr nach einer Stunde gekappt.
+- **Update und Installation (Windows):** Scheitert das Ersetzen, kommt die alte Version zuverlässiger zurück.
+
 ## [1.6.0] – 2026-12-24
 
 Neue Einstellungen und neue Einrichtung – auf allen Systemen dieselbe, schnelle Oberfläche.

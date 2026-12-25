@@ -34,9 +34,14 @@ impl Item {
         })
     }
 
-    /// „24.12. 10:15“ aus dem ISO-Datum.
+    /// „24.12. 10:15“ aus dem ISO-Datum. Die Mac-App speichert UTC („…Z“) – das in Ortszeit umrechnen.
     pub fn when(&self) -> String {
         let d = &self.date;
+        if d.ends_with('Z')
+            && let Ok(t) = chrono::DateTime::parse_from_rfc3339(d)
+        {
+            return t.with_timezone(&chrono::Local).format("%d.%m. %H:%M").to_string();
+        }
         if d.len() >= 16 && d.as_bytes()[10] == b'T' {
             format!("{}.{}. {}", &d[8..10], &d[5..7], &d[11..16])
         } else {
@@ -147,16 +152,15 @@ impl History {
     }
 
     fn rewrite(&mut self, keep: impl Fn(&Value) -> bool) {
-        match Self::read(&self.path) {
-            Ok(all) => {
-                let kept: Vec<Value> = all.into_iter().filter(|v| keep(v)).collect();
-                if let Err(e) = write_atomic(&self.path, &serde_json::to_vec_pretty(&kept).unwrap_or_default()) {
-                    self.problem = Some(format!("Löschen fehlgeschlagen: {e}"));
-                }
-            }
-            Err(e) => self.problem = Some(e),
-        }
+        let result = Self::read(&self.path).and_then(|all| {
+            let kept: Vec<Value> = all.into_iter().filter(|v| keep(v)).collect();
+            write_atomic(&self.path, &serde_json::to_vec_pretty(&kept).unwrap_or_default()).map_err(|e| e.to_string())
+        });
         self.reload();
+        // Erst nach dem Neuladen melden – das setzt `problem` zurück
+        if let Err(e) = result {
+            self.problem = Some(format!("Löschen fehlgeschlagen: {e}"));
+        }
     }
 
     pub fn delete(&mut self, id: &str) {
@@ -180,7 +184,9 @@ mod tests {
     fn reads_both_formats() {
         let mac: Vec<Item> = serde_json::from_str::<Value>(MAC).unwrap().as_array().unwrap().iter().filter_map(Item::from).collect();
         assert_eq!(mac[0].app, "Mail");
-        assert_eq!(mac[0].when(), "24.12. 09:15");
+        // UTC in der Datei, Ortszeit in der Anzeige
+        let local = chrono::DateTime::parse_from_rfc3339("2026-12-24T09:15:02Z").unwrap().with_timezone(&chrono::Local);
+        assert_eq!(mac[0].when(), local.format("%d.%m. %H:%M").to_string());
         assert_eq!(mac[0].day(), "2026-12-24");
         let win: Vec<Item> = serde_json::from_str::<Value>(WIN).unwrap().as_array().unwrap().iter().filter_map(Item::from).collect();
         assert!(win[0].command);
@@ -229,5 +235,25 @@ mod tests {
         assert_eq!(h.items[0].app, "Outlook");
         h.clear();
         assert!(h.items.is_empty());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_delete_is_reported() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("fluester-ui-hist-sperre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("history.json");
+        std::fs::write(&p, MAC).unwrap();
+        let mut h = History::open(p.clone());
+        // Lesen erlaubt, Ersetzen nicht
+        let f = std::fs::OpenOptions::new().read(true).share_mode(1).open(&p).unwrap();
+        h.clear();
+        assert_eq!(h.items.len(), 1);
+        assert!(h.problem.as_deref().is_some_and(|e| e.starts_with("Löschen fehlgeschlagen")), "{:?}", h.problem);
+        drop(f);
+        h.clear();
+        assert_eq!((h.items.len(), h.problem.clone()), (0, None));
     }
 }
