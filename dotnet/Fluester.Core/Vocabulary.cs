@@ -59,10 +59,7 @@ public static class Vocabulary
                 if (s.Length > 0) pairs.Add((s, term));
             }
         }
-        var result = text;
-        foreach (var (from, to) in pairs.OrderByDescending(p => p.From.Length))
-            result = ReplaceWholeWords(result, from, to);
-        return result;
+        return ReplaceAll(text, pairs);
     }
 
     /// <summary>Für den Vergleich mit Stichworten: klein, ohne Satzzeichen, einfache Leerzeichen.</summary>
@@ -91,10 +88,23 @@ public static class Vocabulary
             if (stripped.EndsWith(suffix)) stripped = stripped[..^suffix.Length];
         var whole = valid.FirstOrDefault(s => Normalize(s.Trigger) == norm || Normalize(s.Trigger) == stripped);
         if (whole != null) return (whole.Text, true);
-        var result = text;
-        foreach (var s in valid.OrderByDescending(s => s.Trigger.Length))
-            result = ReplaceWholeWords(result, s.Trigger, s.Text);
-        return (result, false);
+        return (ReplaceAll(text, valid.Select(s => (s.Trigger, s.Text))), false);
+    }
+
+    /// <summary>Alle Ersetzungen in einem Durchgang, längste zuerst – nacheinander würde schon Eingesetztes noch einmal
+    /// ersetzt (Stichwort „Mail“ im Text des Bausteins „Signatur“).</summary>
+    static string ReplaceAll(string text, IEnumerable<(string From, string To)> pairs)
+    {
+        // Gleich lang: echte Korrektur vor „nur Groß-/Kleinschreibung richten“
+        var list = pairs.Where(p => Text.Words(p.From).Length > 0).OrderByDescending(p => p.From.Length).ThenBy(p => p.From == p.To).ToList();
+        if (list.Count == 0) return text;
+        var alternatives = list.Select(p => "(" + string.Join(@"\s+", Text.Words(p.From).Select(Regex.Escape)) + ")");
+        return Text.Re(@"(?<![\p{L}\p{N}])(?:" + string.Join("|", alternatives) + @")(?![\p{L}\p{N}])").Replace(text, m =>
+        {
+            int i = 0;
+            while (!m.Groups[i + 1].Success) i++;
+            return list[i].To;
+        });
     }
 
     /// <summary>Ersetzt <paramref name="find"/> als ganzes Wort bzw. ganze Wortfolge (Groß/klein egal).</summary>

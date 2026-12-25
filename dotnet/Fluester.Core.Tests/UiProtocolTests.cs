@@ -86,6 +86,12 @@ public class UiProtocolTests
         Assert.False((await Ask(host, """{"cmd":"try-cleanup","text":"  "}""")).GetProperty("ok").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("""{"cmd":"status","cmd":"hello"}""")]
+    [InlineData("""{"cmd":"\ud800"}""")]
+    public async Task MalformedJsonNeverThrows(string line) =>
+        Assert.False(JsonDocument.Parse(await UiProtocol.HandleAsync(line, new FakeHost())).RootElement.GetProperty("ok").GetBoolean());
+
     [Fact]
     public async Task CommandsPassArguments()
     {

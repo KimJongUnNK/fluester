@@ -160,7 +160,12 @@ public sealed class SettingsStore
             try
             {
                 var onDisk = File.Exists(file) ? File.ReadAllText(file) : null;
-                if (onDisk != null && onDisk != lastText && Settings.TryFromJson(onDisk, out var fresh)) { current = fresh; lastText = onDisk; }
+                if (onDisk != null && onDisk != lastText)
+                {
+                    if (Settings.TryFromJson(onDisk, out var fresh)) { current = fresh; lastText = onDisk; }
+                    // Von Hand bearbeitet mit Tippfehler: gleich wird überschrieben, also vorher sichern
+                    else Broken.Keep(file, "kein gültiges JSON");
+                }
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -253,7 +258,11 @@ public sealed class HistoryStore
 {
     readonly string file;
     readonly object gate = new();
-    List<HistoryItem> items;
+    List<HistoryItem> items = new();
+    /// <summary>Stand der Datei beim letzten Lesen/Schreiben. Die Oberfläche löscht Einträge direkt in der Datei.</summary>
+    (DateTime Time, long Size)? stamp;
+    /// <summary>false: Datei beim Start gesperrt – <see cref="items"/> enthält nur neue, noch nicht gespeicherte Einträge.</summary>
+    bool loaded;
     static readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
     public event Action? Changed;
@@ -261,22 +270,40 @@ public sealed class HistoryStore
     public HistoryStore(string? file = null)
     {
         this.file = file ?? Paths.HistoryFile;
+        Refresh();
+        if (!loaded) Log.Write("Verlauf gerade gesperrt – wird später gelesen");
+    }
+
+    (DateTime, long)? Stamp() => new FileInfo(file) is { Exists: true } f ? (f.LastWriteTimeUtc, f.Length) : null;
+
+    /// <summary>Datei neu lesen, wenn sie sich geändert hat – sonst brächte das nächste Speichern Einträge zurück,
+    /// die in der Oberfläche gelöscht wurden.</summary>
+    void Refresh()
+    {
         try
         {
-            items = File.Exists(this.file) ? JsonSerializer.Deserialize<List<HistoryItem>>(File.ReadAllText(this.file), Json) ?? new() : new();
-            items.RemoveAll(i => i == null);
+            var now = Stamp();
+            if (loaded && now == stamp) return;
+            var read = now == null ? new() : JsonSerializer.Deserialize<List<HistoryItem>>(File.ReadAllText(file), Json) ?? new();
+            read.RemoveAll(i => i == null);
+            items = loaded ? read : items.Concat(read).ToList();
+            stamp = now;
+            loaded = true;
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException)
+        // Kurz gesperrt (Virenscanner, Sicherung): beim nächsten Mal wieder versuchen, nicht mit leerem Verlauf überschreiben
+        catch (IOException) { }
+        catch (Exception e) when (e is JsonException or UnauthorizedAccessException)
         {
-            Broken.Keep(this.file, e.Message);
-            items = new();
+            Broken.Keep(file, e.Message);
+            stamp = Stamp();
+            loaded = true;
         }
     }
 
     /// <summary>Neueste zuerst.</summary>
-    public IReadOnlyList<HistoryItem> Items { get { lock (gate) return items.ToList(); } }
+    public IReadOnlyList<HistoryItem> Items { get { lock (gate) { Refresh(); return items.ToList(); } } }
 
-    public HistoryItem? Last { get { lock (gate) return items.FirstOrDefault(i => !i.IsCommand) ?? items.FirstOrDefault(); } }
+    public HistoryItem? Last { get { lock (gate) { Refresh(); return items.FirstOrDefault(i => !i.IsCommand) ?? items.FirstOrDefault(); } } }
 
     public StatsSummary Summary => Stats.Summary(Items);
 
@@ -284,6 +311,7 @@ public sealed class HistoryStore
     {
         lock (gate)
         {
+            Refresh();
             items.Insert(0, item);
             if (items.Count > 2000) items.RemoveRange(2000, items.Count - 2000);
             Save();
@@ -293,21 +321,23 @@ public sealed class HistoryStore
 
     public void Remove(Guid id)
     {
-        lock (gate) { items.RemoveAll(i => i.Id == id); Save(); }
+        lock (gate) { Refresh(); items.RemoveAll(i => i.Id == id); Save(); }
         Changed?.Invoke();
     }
 
     public void Clear()
     {
-        lock (gate) { items.Clear(); Save(); }
+        lock (gate) { items.Clear(); loaded = true; Save(); }
         Changed?.Invoke();
     }
 
     void Save()
     {
+        if (!loaded) return;
         var tmp = file + ".tmp";
         File.WriteAllText(tmp, JsonSerializer.Serialize(items, Json));
         File.Move(tmp, file, overwrite: true);
+        stamp = Stamp();
     }
 }
 

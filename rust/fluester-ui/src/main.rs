@@ -3,6 +3,9 @@
 //! Aufruf: `fluester-ui [--page <seite>]` (Einstellungen) bzw. `fluester-ui --onboarding` (Einrichtung).
 //! Bauplan und Stand: rust/PLAN.md.
 
+// Windows: ohne das öffnet sich neben dem Fenster eine Konsole. Debug und Tests behalten sie für ihre Ausgaben.
+#![cfg_attr(not(any(debug_assertions, test)), windows_subsystem = "windows")]
+
 mod app;
 mod history;
 mod ipc;

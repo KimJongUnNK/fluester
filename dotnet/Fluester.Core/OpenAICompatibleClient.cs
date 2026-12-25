@@ -22,6 +22,9 @@ public sealed class OpenAICompatibleClient(string baseUrl, string? apiKey, TimeS
         var b = (BaseUrl ?? "").Trim().TrimEnd('/');
         if (b.Length == 0 || !Uri.TryCreate(b + path, UriKind.Absolute, out var u))
             throw new FluesterException($"Ungültige Server-Adresse: {BaseUrl}");
+        // „localhost:1234/v1“ gilt sonst als Protokoll „localhost:“
+        if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps)
+            throw new FluesterException($"Server-Adresse muss mit http:// oder https:// beginnen: {BaseUrl}");
         return u;
     }
 
@@ -54,7 +57,8 @@ public sealed class OpenAICompatibleClient(string baseUrl, string? apiKey, TimeS
             if (JsonNode.Parse(body) is JsonObject o && o["text"] is JsonValue v && v.TryGetValue<string>(out var text)) return text.Trim();
         }
         catch (JsonException) { }
-        if (!body.TrimStart().StartsWith('{')) return body.Trim();
+        // Reiner Text ist in Ordnung – eine Webseite (falsche Adresse, WLAN-Anmeldung) nicht
+        if (body.TrimStart() is var plain && !plain.StartsWith('{') && !plain.StartsWith("<!") && !plain.StartsWith("<html", StringComparison.OrdinalIgnoreCase)) return body.Trim();
         throw new FluesterException("Unerwartete Antwort der Spracherkennung");
     }
 
@@ -141,10 +145,14 @@ public sealed class OpenAICompatibleClient(string baseUrl, string? apiKey, TimeS
     {
         try
         {
-            var content = JsonNode.Parse(body)?["choices"]?[0]?["message"]?["content"]?.GetValue<string>();
+            var choice = JsonNode.Parse(body)?["choices"]?[0];
+            // Längenlimit erreicht: der Rest des Textes fehlt – nicht als fertig ausgeben
+            if (choice?["finish_reason"] is JsonValue f && f.TryGetValue<string>(out var reason) && reason == "length")
+                throw new FluesterException("Antwort des Sprachmodells abgeschnitten (Längenlimit)");
+            var content = choice?["message"]?["content"]?.GetValue<string>();
             if (content != null) return content;
         }
-        catch (Exception e) when (e is JsonException or InvalidOperationException) { }
+        catch (Exception e) when (e is JsonException or InvalidOperationException or ArgumentOutOfRangeException) { }
         throw new FluesterException("Unerwartete Antwort des Sprachmodells");
     }
 
@@ -178,7 +186,9 @@ public sealed class OpenAICompatibleClient(string baseUrl, string? apiKey, TimeS
         string detail = "";
         try
         {
-            if (JsonNode.Parse(body) is JsonObject o)
+            var root = JsonNode.Parse(body);
+            // Gemini antwortet mit einer Liste: [{"error": …}]
+            if ((root is JsonArray { Count: > 0 } a ? a[0] : root) is JsonObject o)
             {
                 if (o["error"] is JsonObject e && e["message"] is JsonValue m) detail = m.ToString();
                 else if (o["error"] is JsonValue ev) detail = ev.ToString();

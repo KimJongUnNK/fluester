@@ -140,6 +140,36 @@ static partial class Native
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool IsWindow(IntPtr hWnd);
 
+    [DllImport("kernel32.dll")]
+    static extern IntPtr OpenProcess(uint access, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint processId);
+
+    [DllImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool CloseHandle(IntPtr handle);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+
+    [DllImport("advapi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetTokenInformation(IntPtr token, int infoClass, out int value, int size, out int needed);
+
+    /// <summary>Läuft das Programm hinter dem Fenster als Administrator? Nicht feststellbar = nein.</summary>
+    public static bool IsElevated(IntPtr hwnd)
+    {
+        GetWindowThreadProcessId(hwnd, out var pid);
+        IntPtr process = OpenProcess(0x1000, false, pid);   // PROCESS_QUERY_LIMITED_INFORMATION
+        if (process == IntPtr.Zero) return false;
+        try
+        {
+            if (!OpenProcessToken(process, 0x0008, out var token)) return false;   // TOKEN_QUERY
+            try { return GetTokenInformation(token, 20, out int elevated, sizeof(int), out _) && elevated != 0; }   // TokenElevation
+            finally { CloseHandle(token); }
+        }
+        finally { CloseHandle(process); }
+    }
+
     public static string ClassName(IntPtr hwnd)
     {
         var sb = new StringBuilder(256);

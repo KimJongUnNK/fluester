@@ -19,6 +19,7 @@ sealed class DictationController : IDisposable
 
     public DictationState State { get; private set; } = DictationState.Idle;
     public string? LastError { get; private set; }
+    const string HookError = "Tastatur-Hook konnte nicht installiert werden";
     public bool HotkeyActive => hook.IsInstalled;
     public event Action? StateChanged;
 
@@ -56,14 +57,14 @@ sealed class DictationController : IDisposable
             var a = gestures.Tick(Now);
             if (a.Kind != HotkeyGestures.Kind.None) Handle(a);
             // Sicherheitsnetz: Aufnahmen über 15 Minuten beenden
-            if (State == DictationState.Recording && recorder.Elapsed > 900) FinishRecording();
+            if (State == DictationState.Recording && recorder.Elapsed > 900) { gestures.Reset(); FinishRecording(); }
             // Letztes echtes App-Fenster merken (für Aktionen aus dem Tray-Menü)
             if (++tickCount % 8 == 0) RememberForeground();
         };
         tick.Start();
         ApplySettings(store.Current);
         store.Changed += s => ApplySettings(s);
-        if (!hook.Install()) LastError = "Tastatur-Hook konnte nicht installiert werden";
+        if (!hook.Install()) LastError = HookError;
         Bar.Idle();
         Prewarm();
     }
@@ -144,6 +145,8 @@ sealed class DictationController : IDisposable
     /// <summary>Mikrofon-Aufgaben nacheinander im Hintergrund – Öffnen dauert je nach Gerät (Bluetooth, USB-Hub)
     /// spürbar, und solange sollen Leiste und Ton schon da sein und die Taste ansprechbar bleiben.</summary>
     Task audio = Task.CompletedTask;
+    /// <summary>Das Öffnen des Mikrofons für die laufende bzw. letzte Aufnahme.</summary>
+    Task<Microphone?>? opening;
     int recordingId;
 
     Task<T> Audio<T>(Func<T> work)
@@ -159,17 +162,32 @@ sealed class DictationController : IDisposable
         if (State == DictationState.Recording) return;
         target = fixedTarget ?? ForegroundInfo.Current();
         isCommand = command;
-        selection = command ? TextInserter.CopySelection() : null;
-        var s = store.Current;
+        selection = null;
+        opening = null;
         int id = ++recordingId;
+        State = DictationState.Recording;
+        if (command)
+        {
+            // Dabei laufen Nachrichten weiter: Wurde die Taste schon losgelassen oder Esc gedrückt, nicht mehr aufnehmen –
+            // das Loslassen kommt kein zweites Mal
+            var copied = TextInserter.CopySelection();
+            if (id != recordingId) return;
+            selection = copied;
+        }
+        var s = store.Current;
         // Sofort Rückmeldung – das Mikrofon öffnet parallel
         Sounds.Start();
-        State = DictationState.Recording;
         Bar.Listening(handsFree: false, command);
         StateChanged?.Invoke();
         var ui = SynchronizationContext.Current;
-        Audio(() => { recorder.Start(s.MicrophoneId, s.MicrophoneName); return recorder.Selected; })
-            .ContinueWith(t => ui?.Post(_ => MicrophoneStarted(id, t, s), null), TaskScheduler.Default);
+        opening = Audio(() => { recorder.Start(s.MicrophoneId, s.MicrophoneName); return recorder.Selected; });
+        opening.ContinueWith(t => ui?.Post(_ => MicrophoneStarted(id, t, s), null), TaskScheduler.Default);
+    }
+
+    static string MicrophoneError(AggregateException ex)
+    {
+        var e = ex.InnerException ?? ex;
+        return e is FluesterException ? e.Message : "Mikrofon: " + e.Message;
     }
 
     /// <summary>Rückmeldung vom Mikrofon. Gehört sie zu einer schon beendeten Aufnahme, nichts tun.</summary>
@@ -180,8 +198,7 @@ sealed class DictationController : IDisposable
         {
             gestures.Reset();
             Audio(() => recorder.Stop());
-            var e = ex.InnerException ?? ex;
-            Fail(e is FluesterException ? e.Message : "Mikrofon: " + e.Message);
+            Fail(MicrophoneError(ex));
             return;
         }
         // Unter neuer Id wiedergefunden (anderer USB-Port/Hub) oder Name noch nicht gemerkt → für nächstes Mal speichern
@@ -194,7 +211,10 @@ sealed class DictationController : IDisposable
     {
         if (State != DictationState.Recording || isCommand || !store.Current.CommandModeEnabled || recorder.Elapsed > 1.5) return;
         isCommand = true;
+        int id = recordingId;
         selection = TextInserter.CopySelection();
+        // Währenddessen losgelassen oder abgebrochen (z. B. Strg+Umschalt+T): Leiste nicht wieder auf „hört zu“ stellen
+        if (id != recordingId) return;
         Bar.Listening(gestures.State == HotkeyGestures.GestureState.HandsFree, true);
     }
 
@@ -203,15 +223,29 @@ sealed class DictationController : IDisposable
         if (State != DictationState.Recording) return;
         // Gleich auf „Verarbeitung“, damit ein zweites Beenden (Taste + ■) nichts doppelt tut
         State = DictationState.Processing;
-        recordingId++;
+        int id = ++recordingId;
         Sounds.Stop();
         float[] samples;
         try { samples = await Audio(() => recorder.Stop()); }
-        catch (Exception e) { Fail("Mikrofon: " + e.Message); return; }
+        catch (Exception e) { if (id == recordingId) Fail("Mikrofon: " + e.Message); return; }
+        // Beim Warten aufs Mikrofon abgebrochen (Esc) – inzwischen kann das nächste Diktat laufen
+        if (id != recordingId) return;
+        // Losgelassen, bevor das Öffnen scheiterte: sonst verschwände die Leiste ohne ein Wort
+        if (opening?.Exception is { } failed) { Fail(MicrophoneError(failed)); return; }
         double seconds = samples.Length / (double)AudioUtil.SampleRate;
         if (seconds < 0.3)
         {
             ToIdle();
+            return;
+        }
+        if (AudioUtil.IsDead(samples))
+        {
+            // Windows liefert gesperrten Desktop-Apps Nullen statt eines Fehlers – sonst stünde hier nur „Nichts verstanden“
+            bool allowed = WinUiHost.MicrophoneAllowed();
+            Log.Write($"Mikrofon liefert nur Stille ({seconds:0.0} s, Windows-Freigabe: {(allowed ? "ja" : "nein")})");
+            Fail(allowed
+                ? "Kein Ton vom Mikrofon – Stummtaste, Lautstärke oder anderes Mikrofon prüfen"
+                : "Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon");
             return;
         }
         State = DictationState.Processing;
@@ -272,7 +306,8 @@ sealed class DictationController : IDisposable
 
     public void Cancel(bool explicitly)
     {
-        if (State == DictationState.Recording) { recordingId++; Audio(() => recorder.Stop()); }
+        recordingId++;
+        if (State == DictationState.Recording) Audio(() => recorder.Stop());
         work?.Cancel();
         gestures.Reset();
         bool wasActive = State != DictationState.Idle;
@@ -301,10 +336,12 @@ sealed class DictationController : IDisposable
         // Wie ein Doppeltipp: danach beendet ein Tipp auf die Taste die Aufnahme
         double t = Now;
         gestures.Reset();
+        gestures.DoubleTapEnabled = true;   // auch wenn der Doppeltipp abgeschaltet ist – sonst verwirft der Tipp die Aufnahme
         gestures.Press(t, false);
         gestures.Release(t + 0.1);
         gestures.Press(t + 0.2, false);
         gestures.Release(t + 0.25);
+        gestures.DoubleTapEnabled = store.Current.HandsFreeDoubleTap;
         BeginRecording(false, MenuTarget());
         if (State == DictationState.Recording) Bar.Listening(handsFree: true, false);
     }
@@ -314,13 +351,14 @@ sealed class DictationController : IDisposable
         var last = history.Last;
         if (last == null) return;
         var s = store.Current;
-        TextInserter.Insert(last.Text, s.InsertMethod, false, MenuTarget());
+        if (!TextInserter.Insert(last.Text, s.InsertMethod, false, MenuTarget()) && State == DictationState.Idle)
+            Bar.Done("In der Zwischenablage – Strg+V", 2.2);
     }
 
     public void RestartHook()
     {
         hook.Dispose();
-        hook.Install();
+        if (hook.Install() && LastError == HookError) LastError = null;
         StateChanged?.Invoke();
     }
 

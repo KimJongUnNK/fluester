@@ -96,6 +96,10 @@ sealed class KeyboardHook : IDisposable
     static bool IsWin(uint vk) => vk is VK_LWIN or VK_RWIN;
     static bool IsShift(uint vk) => vk is VK_LSHIFT or VK_RSHIFT or VK_SHIFT;
 
+    /// <summary>Ist die Taste wirklich unten? Loslassen auf dem Sperrbildschirm (Win+L), bei der UAC-Abfrage oder über einem
+    /// Admin-Fenster bekommt der Hook nicht mit – seine eigenen Merker klemmen dann.</summary>
+    static bool IsDown(ushort vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
+
     IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam)
     {
         if (nCode < 0) return CallNextHookEx(hook, nCode, wParam, lParam);
@@ -138,11 +142,18 @@ sealed class KeyboardHook : IDisposable
         lock (gate)
         {
             if (capture == null && captureVk == 0) return false;
-            // Loslassen der aufgenommenen Taste auch noch schlucken
-            if (capture == null) { if (up && k.vkCode == captureVk) { captureVk = 0; return true; } return false; }
+            // Wiederholungen und Loslassen der aufgenommenen Taste auch noch schlucken – käme eine Wiederholung durch,
+            // aber das Loslassen nicht, bliebe die Taste (z. B. Strg) systemweit gedrückt
+            if (capture == null)
+            {
+                if (k.vkCode != captureVk) return false;
+                if (up) captureVk = 0;
+                return true;
+            }
             // AltGr schickt vorab ein unechtes Strg links
             if (k.vkCode == VK_LCONTROL && (k.scanCode & 0x200) != 0) return true;
-            if (!down) return true;
+            // Loslassen von Tasten, die schon vorher unten waren (Enter auf dem Knopf, Strg): durchlassen, sonst klemmen sie
+            if (!down) return false;
             done = capture;
             capture = null;
             captureVk = k.vkCode;
@@ -183,13 +194,18 @@ sealed class KeyboardHook : IDisposable
         {
             if (IsCtrl(vk) || IsWin(vk))
             {
+                if (down && !hotkeyDown)
+                {
+                    if (IsCtrl(vk)) winDown = winDown && (IsDown(VK_LWIN) || IsDown(VK_RWIN));
+                    else ctrlDown = ctrlDown && IsDown(VK_CONTROL);
+                }
                 if (IsCtrl(vk)) { if (down) ctrlDown = true; if (up) ctrlDown = false; }
                 if (IsWin(vk)) { if (down) winDown = true; if (up) winDown = false; }
                 if (!hotkeyDown && ctrlDown && winDown)
                 {
                     hotkeyDown = true;
                     comboUsedWin = true;
-                    bool cmd = shiftDown;
+                    bool cmd = shiftDown && IsDown(VK_SHIFT);
                     var at = Clock.Elapsed.TotalSeconds;
                     Post(() => Pressed?.Invoke(cmd, at));
                 }
@@ -213,7 +229,7 @@ sealed class KeyboardHook : IDisposable
             if (down && !hotkeyDown)
             {
                 hotkeyDown = true;
-                bool cmd = shiftDown;
+                bool cmd = shiftDown && IsDown(VK_SHIFT);
                 var at = Clock.Elapsed.TotalSeconds;
                 Post(() => Pressed?.Invoke(cmd, at));
             }
@@ -259,7 +275,8 @@ sealed class KeyboardHook : IDisposable
         HotkeyChoice.CapsLock => vk == VK_CAPITAL,
         HotkeyChoice.RightAlt => vk == VK_RMENU,
         HotkeyChoice.F8 => vk == VK_F8,
-        HotkeyChoice.Custom => CustomVk != 0 && vk == CustomVk,
+        // Strg links als eigene Taste: das unechte Strg links von AltGr (@, €, {) zählt nicht
+        HotkeyChoice.Custom => CustomVk != 0 && vk == CustomVk && !(vk == VK_LCONTROL && (scan & 0x200) != 0),
         _ => false,
     };
 

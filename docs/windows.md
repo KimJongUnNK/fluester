@@ -64,7 +64,7 @@ Flüster startet ab jetzt mit Windows. Das lässt sich unter **Einstellungen ›
 | Command Mode | Text markieren → **Strg rechts + Umschalt halten** → „mach das förmlicher“ |
 | Abbrechen | **Esc** |
 | Zeilenumbruch | „neue Zeile“, „neuer Absatz“ |
-| Korrigieren | „um 3, ich meine um 4“ → „um 4“ · „streich das“ |
+| Korrigieren | „um 3, ich meine um 4“ → „um 4“ · „streich das“ (als eigener Einwurf) |
 | Liste | „erstens Milch, zweitens Brot, drittens Eier“ |
 | Letztes Diktat nochmal | Rechtsklick aufs Symbol › „Letztes Diktat erneut einfügen“ |
 

@@ -14,6 +14,10 @@ on:
       version:
         description: "Version ohne v, z. B. 1.2.3"
         required: true
+      macos:
+        description: "Mit macOS-Paket (aus: Update und Neuinstallation am Mac schlagen bis zum nächsten Release fehl)"
+        type: boolean
+        default: true
 
 permissions:
   contents: write
@@ -37,6 +41,7 @@ jobs:
 
   macos:
     needs: version
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.macos }}
     uses: ./.github/workflows/macos.yml
     with:
       version: ${{ needs.version.outputs.version }}
@@ -50,6 +55,8 @@ jobs:
   publish:
     name: Veröffentlichen
     needs: [version, macos, windows-linux]
+    # Ohne macOS-Paket ist der Job „macos“ übersprungen – fehlgeschlagen darf er nicht sein
+    if: ${{ !cancelled() && needs.version.result == 'success' && needs.windows-linux.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.macos.result) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -60,11 +67,12 @@ jobs:
       - name: Prüfsummen und Release-Text
         env:
           VERSION: ${{ needs.version.outputs.version }}
+          MACOS: ${{ needs.macos.result == 'success' }}
         run: |
           cd dist
           ls -la
           # Jedes Paket bringt die Einstellungs-Oberfläche mit
-          unzip -l Fluester-macOS.zip | grep -q 'Contents/MacOS/fluester-ui$'
+          if [ "$MACOS" = true ]; then unzip -l Fluester-macOS.zip | grep -q 'Contents/MacOS/fluester-ui$'; fi
           unzip -l Fluester-Windows-x64.zip | grep -q ' fluester-ui\.exe$'
           for a in x64 arm64; do tar -tzf "Fluester-Linux-$a.tar.gz" | grep -qx './fluester-ui'; done
           sha256sum Fluester-* > SHA256SUMS.txt
@@ -87,7 +95,11 @@ jobs:
             echo
             echo "| System | Datei |"
             echo "| --- | --- |"
-            echo "| macOS (Apple-Chip, 14+) | [Fluester-macOS.zip]($D/Fluester-macOS.zip) |"
+            if [ "$MACOS" = true ]; then
+              echo "| macOS (Apple-Chip, 14+) | [Fluester-macOS.zip]($D/Fluester-macOS.zip) |"
+            else
+              echo "| macOS | in dieser Version nicht dabei – bitte bei der installierten Version bleiben |"
+            fi
             echo "| Windows 10/11 (64 Bit) | [Fluester-Windows-x64.zip]($D/Fluester-Windows-x64.zip) |"
             echo "| Linux x64 | [Fluester-Linux-x64.tar.gz]($D/Fluester-Linux-x64.tar.gz) |"
             echo "| Linux arm64 | [Fluester-Linux-arm64.tar.gz]($D/Fluester-Linux-arm64.tar.gz) |"
@@ -96,7 +108,11 @@ jobs:
             echo
             echo "## Installieren"
             echo
-            echo "**macOS** (Apple-Chip, macOS 14+) und **Linux** (x64/arm64) – im Terminal:"
+            if [ "$MACOS" = true ]; then
+              echo "**macOS** (Apple-Chip, macOS 14+) und **Linux** (x64/arm64) – im Terminal:"
+            else
+              echo "**Linux** (x64/arm64) – im Terminal:"
+            fi
             echo '```bash'
             echo "curl -fsSL $R/install.sh | bash"
             echo '```'
@@ -114,11 +130,12 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
         run: |
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Flüster $VERSION" --notes-file dist/notes.md \
-            dist/Fluester-macOS.zip dist/Fluester-Windows-x64.zip dist/Fluester-Linux-x64.tar.gz dist/Fluester-Linux-arm64.tar.gz dist/SHA256SUMS.txt
+            dist/Fluester-*.zip dist/Fluester-*.tar.gz dist/SHA256SUMS.txt
 
   verify-macos:
     name: Prüfen – macOS-Download
-    needs: [version, publish]
+    needs: [version, macos, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.macos.result == 'success' }}
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -132,6 +149,7 @@ jobs:
   verify-windows:
     name: Prüfen – Windows-Download
     needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,6 +167,7 @@ jobs:
   verify-linux:
     name: Prüfen – Linux-Download
     needs: [version, publish]
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

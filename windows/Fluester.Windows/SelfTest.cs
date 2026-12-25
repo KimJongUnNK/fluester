@@ -113,11 +113,12 @@ static class SelfTest
     static void AutostartTest()
     {
         Log("Autostart:");
-        bool was = Autostart.IsEnabled;
+        // Den Eintrag selbst merken: Er gehört meist der installierten Kopie, nicht der gerade getesteten
+        var was = Autostart.Command;
         Autostart.Set(true);
         bool on = Autostart.IsEnabled;
-        Autostart.Set(was);
-        Check(on && Autostart.IsEnabled == was, "Registry-Eintrag setzen und zurücksetzen");
+        Autostart.Command = was;
+        Check(on && Autostart.Command == was, "Registry-Eintrag setzen und zurücksetzen");
     }
 
     static void HookTest(bool required)

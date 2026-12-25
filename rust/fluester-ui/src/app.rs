@@ -229,6 +229,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         self.ctx.history.tick();
+        pages::recognition::select_finished(&mut self.ctx);
         // Gesammelte Änderungen und Änderungen der App erkennen, auch ohne Mausbewegung
         ctx.request_repaint_after(std::time::Duration::from_millis(if self.ctx.store.has_pending() { 100 } else { 1000 }));
 
@@ -262,7 +263,8 @@ impl eframe::App for App {
                 // Inhalt höchstens 760 breit, nie breiter als das Fenster
                 // (12 px Platz für die Bildlaufleiste, sonst liegt sie auf dem Kartenrand)
                 let w = (ui.available_width() - 12.0).min(760.0);
-                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                // Eigene Kennung je Seite – sonst übernimmt die nächste die Bildlaufposition
+                egui::ScrollArea::vertical().id_salt(page.title()).auto_shrink([false, false]).show(ui, |ui| {
                     ui.set_max_width(w);
                     pages::show(page, ui, &mut self.ctx);
                     ui.add_space(24.0);
@@ -271,6 +273,149 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Schlüssel eingefügt und das Fenster gleich geschlossen: Das Feld hat den Fokus nie verloren
+        for editor in [&mut self.ctx.ui.speech_editor, &mut self.ctx.ui.chat_editor] {
+            let _ = editor.save_key(&self.ctx.secrets);
+        }
         self.ctx.store.flush();
+        self.ctx.ui.downloads.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ipc::{Link, LinkState};
+    use crate::onboarding::{Onboarding, Step};
+
+    /// Oberfläche ohne Fenster: eigener Datenordner, App „läuft“ laut festem Stand. Os::Linux, damit unter Windows keine
+    /// Anfrage an eine wirklich laufende App geht.
+    fn setup(name: &str, settings: &str) -> (egui::Context, Ctx) {
+        let dir = std::env::temp_dir().join(format!("fluester-ui-bild-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("settings.json"), settings).unwrap();
+        let os = Os::Linux;
+        let paths = Paths { settings: dir.join("settings.json"), history: dir.join("history.json"), keys: Some(dir.join("keys.json")), models: dir.join("models") };
+        let egui = egui::Context::default();
+        let mut fonts = egui::FontDefinitions::default();
+        egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Fill);
+        egui_phosphor::add_font_bytes_as_family(&mut fonts, "phosphor-regular", egui_phosphor::Variant::Regular.font_bytes());
+        crate::native::add_system_fonts(&mut fonts, os);
+        egui.set_fonts(fonts);
+        let ctx = Ctx {
+            os,
+            store: Store::open(paths.settings.clone()),
+            history: History::open(paths.history.clone()),
+            secrets: crate::secrets::Secrets::new(os, &paths),
+            link: Link::fixed(os, LinkState { running: Some(true), ..Default::default() }),
+            paths,
+            palette: Palette::for_os(false, os),
+            ui: pages::UiState::default(),
+        };
+        (egui, ctx)
+    }
+
+    /// Alle sichtbaren Texte mit ihrer Höhe im Fenster.
+    fn texts(mut out: egui::FullOutput) -> Vec<(String, f32)> {
+        fn walk(s: &egui::Shape, out: &mut Vec<(String, f32)>) {
+            match s {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.pos.y)),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                _ => {}
+            }
+        }
+        let mut v = Vec::new();
+        out.shapes.iter().for_each(|s| walk(&s.shape, &mut v));
+        out.textures_delta.clear(); // sonst meldet egui nicht übernommene Texturen
+        v
+    }
+
+    fn input(time: f64, events: Vec<egui::Event>) -> egui::RawInput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 480.0));
+        egui::RawInput { screen_rect: Some(screen), time: Some(time), events, ..Default::default() }
+    }
+
+    fn draw(egui: &egui::Context, o: &mut Onboarding, ctx: &mut Ctx, time: f64, events: Vec<egui::Event>) -> Vec<(String, f32)> {
+        texts(egui.run_ui(input(time, events), |ui| o.ui(ui, ctx)))
+    }
+
+    fn has(texts: &[(String, f32)], start: &str) -> bool {
+        texts.iter().any(|(t, _)| t.starts_with(start))
+    }
+
+    #[test]
+    fn setup_without_model_does_not_claim_success() {
+        let (egui, mut ctx) = setup("ohne-modell", r#"{ "engine": "whisperLocal" }"#);
+        let mut o = Onboarding::new(Step::Try);
+        draw(&egui, &mut o, &mut ctx, 0.0, vec![]);
+        let t = draw(&egui, &mut o, &mut ctx, 0.1, vec![]);
+        assert!(has(&t, "Noch nicht startklar") && has(&t, "Whisper-Modell fehlt") && !has(&t, "Bereit"), "{t:?}");
+        assert!(has(&t, "Weiter"));
+        o.step = Step::Done;
+        draw(&egui, &mut o, &mut ctx, 0.2, vec![]);
+        let t = draw(&egui, &mut o, &mut ctx, 0.3, vec![]);
+        assert!(has(&t, "Fast fertig") && has(&t, "Whisper-Modell fehlt") && has(&t, "Los geht's"), "{t:?}");
+        // Modell da → wie gehabt
+        let model = ctx.paths.models.join(crate::providers::WHISPER[0].file);
+        std::fs::create_dir_all(&ctx.paths.models).unwrap();
+        std::fs::File::create(model).unwrap().set_len(10_000_001).unwrap();
+        let t = draw(&egui, &mut o, &mut ctx, 0.4, vec![]);
+        assert!(has(&t, "Fertig!") && !has(&t, "Whisper-Modell fehlt"), "{t:?}");
+        o.step = Step::Try;
+        draw(&egui, &mut o, &mut ctx, 0.5, vec![]);
+        assert!(has(&draw(&egui, &mut o, &mut ctx, 0.6, vec![]), "Bereit"));
+    }
+
+    #[test]
+    fn cloud_without_key_is_named() {
+        let (egui, mut ctx) = setup("ohne-schluessel", r#"{ "engine": "cloud", "cloudTranscription": { "providerId": "openai" } }"#);
+        let mut o = Onboarding::new(Step::Done);
+        draw(&egui, &mut o, &mut ctx, 0.0, vec![]);
+        assert!(has(&draw(&egui, &mut o, &mut ctx, 0.1, vec![]), "API-Schlüssel für OpenAI (GPT) fehlt"));
+    }
+
+    #[test]
+    fn next_step_starts_at_the_top() {
+        let (egui, mut ctx) = setup("bildlauf", r#"{ "engine": "whisperLocal" }"#);
+        let mut o = Onboarding::new(Step::Engine);
+        let headline = |t: &[(String, f32)], text: &str| t.iter().find(|(s, _)| s == text).map(|(_, y)| *y);
+        draw(&egui, &mut o, &mut ctx, 0.0, vec![]);
+        let before = headline(&draw(&egui, &mut o, &mut ctx, 0.1, vec![]), "Wie aus Sprache Text wird.").unwrap();
+        let wheel = |y| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: Default::default() };
+        for i in 0..20 {
+            draw(&egui, &mut o, &mut ctx, 0.2 + i as f64 * 0.05, vec![egui::Event::PointerMoved(egui::pos2(300.0, 250.0)), wheel(-60.0)]);
+        }
+        let after = headline(&draw(&egui, &mut o, &mut ctx, 1.5, vec![]), "Wie aus Sprache Text wird.");
+        assert!(after.is_none_or(|y| y < before - 50.0), "nicht gescrollt: {before} → {after:?}");
+        o.step = Step::Try;
+        draw(&egui, &mut o, &mut ctx, 1.6, vec![]);
+        let t = draw(&egui, &mut o, &mut ctx, 1.7, vec![]);
+        assert!(headline(&t, "Ins Feld klicken, Taste halten und sprechen.").is_some_and(|y| y > 0.0 && (y - before).abs() < 5.0), "{t:?}");
+    }
+
+    #[test]
+    fn every_page_draws() {
+        let (egui, mut ctx) = setup("seiten", r#"{ "engine": "cloud", "cleanup": "llm", "dictionary": [{ "id": "a", "term": "Beeni", "soundsLike": ["bini"] }], "snippets": [{ "id": "s", "trigger": "Adresse", "text": "Weg 1" }] }"#);
+        let mut time = 0.0;
+        for page in Page::GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()) {
+            for _ in 0..2 {
+                time += 0.1;
+                let t = texts(egui.run_ui(input(time, vec![]), |ui| pages::show(page, ui, &mut ctx)));
+                assert!(!t.is_empty(), "{page:?}");
+            }
+        }
+        // Ansehen allein ändert nichts an den Einstellungen
+        assert!(!ctx.store.has_pending());
+    }
+
+    #[test]
+    fn cleared_model_field_falls_back_to_the_default_in_the_file() {
+        let (egui, mut ctx) = setup("leer", r#"{ "engine": "cloud", "cloudTranscription": { "providerId": "groq", "baseUrl": "", "model": "" } }"#);
+        texts(egui.run_ui(input(0.0, vec![]), |ui| pages::show(Page::Recognition, ui, &mut ctx)));
+        ctx.store.flush();
+        let s = Store::open(ctx.paths.settings.clone());
+        assert_eq!(s.nested_str("cloudTranscription", "baseUrl", ""), "https://api.groq.com/openai/v1");
+        assert_eq!(s.nested_str("cloudTranscription", "model", ""), "whisper-large-v3-turbo");
     }
 }

@@ -65,7 +65,8 @@ public static class TextPipeline
                 t = DropFinalPeriod(t);
                 break;
             case WritingStyle.VeryCasual:
-                t = DropFinalPeriod(t).ToLowerInvariant();
+                // Links bleiben, wie sie sind – klein geschrieben führen sie ins Leere
+                t = Regex.Replace(DropFinalPeriod(t), @"\S+", m => m.Value.Contains("://") ? m.Value : m.Value.ToLowerInvariant());
                 break;
         }
         return t.Trim();
@@ -92,8 +93,8 @@ public static class TextPipeline
 
     public static string StripHallucinations(string text)
     {
-        // Marker wie [BLANK_AUDIO], (Musik), *lacht* – aber nicht „5 * 3 * 2“
-        var t = Text.Replace(text, @"\[[^\]]{1,40}\]|\((?:musik|music|applaus|applause|lachen|laughter|stille|silence|räuspern|seufzen)[^)]{0,20}\)|\*(?=\S)[^*]{1,30}(?<=\S)\*", " ");
+        // Marker wie [BLANK_AUDIO], (Musik), *lacht* – aber nicht „5 * 3 * 2“ oder „5*3*2“
+        var t = Text.Replace(text, @"\[[^\]]{1,40}\]|\((?:musik|music|applaus|applause|lachen|laughter|stille|silence|räuspern|seufzen)[^)]{0,20}\)|(?<![\p{L}\p{N}])\*(?=\S)[^*]{1,30}(?<=\S)\*", " ");
         var low = t.ToLowerInvariant();
         foreach (var h in HallucinatedCredits)
             if (low.Contains(h)) t = Text.Replace(t, @"(?:^|(?<=[.!?]))\s*[^.!?]*" + Regex.Escape(h) + @"[^.!?]*[.!?]?", " ");
@@ -117,6 +118,9 @@ public static class TextPipeline
         "but", "which", "who", "because",
     };
 
+    /// <summary>„…, um, wie besprochen, die Pläne zu holen“ – hier ist „um“ die Präposition, kein englisches „um“.</summary>
+    static readonly HashSet<string> AfterGermanUm = new() { "wie", "wenn", "falls", "soweit", "sofern", "ohne", "nach", "zum" };
+
     public static string RemoveFillers(string text)
     {
         var t = ReplaceFiller(text, Hesitation, requireDelimiter: false);
@@ -126,12 +130,14 @@ public static class TextPipeline
     static string ReplaceFiller(string text, string core, bool requireDelimiter)
     {
         var after = requireDelimiter ? @"(?:[ \t]*(?:,|…|\.\.\.))" : @"(?:[ \t]*(?:,|…|\.\.\.))?";
-        var re = Text.Re(@"([ \t]*,)?[ \t]*(?<![\p{L}\p{N}])" + core + @"(?![\p{L}\p{N}])" + after);
+        var re = Text.Re(@"([ \t]*,)?[ \t]*(?<![\p{L}\p{N}])(" + core + @")(?![\p{L}\p{N}])" + after);
         var sb = new StringBuilder();
         int last = 0;
         foreach (Match m in re.Matches(text))
         {
             bool hadComma = m.Groups[1].Success;
+            var filler = m.Groups[2].Value;
+            if (filler.All(char.IsUpper)) continue; // Abkürzung („das ERM“), kein „erm“
             if (requireDelimiter)
             {
                 var before = text[..m.Index];
@@ -139,13 +145,14 @@ public static class TextPipeline
                 bool atStart = bt.Length == 0 || (before.Length > 0 && before[^1] == '\n') || ".!?".Contains(bt.Length > 0 ? bt[^1] : ' ');
                 if (!hadComma && !atStart) continue;
             }
-            sb.Append(text, last, m.Index - last);
             int end = m.Index + m.Length;
             int k = end;
             while (k < text.Length && char.IsWhiteSpace(text[k])) k++;
             int w = k;
             while (w < text.Length && char.IsLetter(text[w])) w++;
             var nextWord = text[k..w].ToLowerInvariant();
+            if (filler.Equals("um", StringComparison.OrdinalIgnoreCase) && AfterGermanUm.Contains(nextWord)) continue;
+            sb.Append(text, last, m.Index - last);
             sb.Append(hadComma && CommaKeepers.Contains(nextWord) ? ", " : " ");
             last = end;
         }
@@ -158,6 +165,14 @@ public static class TextPipeline
     {
         "der", "die", "das", "den", "dem", "des", "had", "that", "sie", "is", "es", "ja", "nein", "no", "so",
         "na", "ha", "haha", "bye", "very", "sehr", "yeah", "tschüss", "danke", "bitte", "gut", "mal",
+        "ihr", "her", // „Hat er ihr ihr Buch gegeben?“, „I gave her her book“
+    };
+
+    /// <summary>Zahlwörter: doppelt gehören sie zur Nummer („eins eins null“).</summary>
+    static readonly HashSet<string> NumberWords = new()
+    {
+        "null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf",
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
     };
 
     /// <summary>Stotterer: „ich ich wollte“ → „ich wollte“. Artikel erst ab dreifacher Wiederholung.
@@ -173,6 +188,7 @@ public static class TextPipeline
             var word = m.Groups[1].Value;
             int repeats = m.Groups[2].Value.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
             if (DoubleOk.Contains(word.ToLowerInvariant()) && repeats < 2) continue;
+            if (NumberWords.Contains(word.ToLowerInvariant())) continue;
             if (m.Groups[2].Value.Contains(',') && !AtClauseStart(text, m.Index)) continue;
             sb.Append(text, last, m.Index - last);
             sb.Append(word);
@@ -218,7 +234,9 @@ public static class TextPipeline
         foreach (var (word, sign) in PunctuationWords)
         {
             var w = string.Join(@"\s+", word.Split(' ').Select(Regex.Escape));
-            t = Text.Replace(t, @"[ \t]*[,.]?[ \t]*(?<![\p{L}])" + NotAfterDeterminer + w + @"(?![\p{L}])[,.]?", Text.EscapeReplacement(sign));
+            // Hat die Erkennung das Zeichen selbst schon gesetzt („Fragezeichen?“), nicht verdoppeln
+            var tail = "(?:[,.]|" + Regex.Escape(sign.Trim()) + ")?" + (sign == "-" ? @"[ \t]*" : "");
+            t = Text.Replace(t, @"[ \t]*[,.]?[ \t]*(?<![\p{L}])" + NotAfterDeterminer + w + @"(?![\p{L}])" + tail, Text.EscapeReplacement(sign));
         }
         return FixSpacing(t);
     }
@@ -234,7 +252,8 @@ public static class TextPipeline
         "no, wait", "no wait", "or rather", "correction", "i meant", "i mean",
     };
 
-    static readonly string[] ScratchMarkers = { "streich das", "vergiss das", "lösch das", "scratch that", "forget that", "delete that" };
+    /// <summary>Nur als eigener Einwurf zwischen Satzzeichen – „Vergiss das Meeting nicht“ und „Don't forget that“ sind Inhalt.</summary>
+    static readonly Regex Scratch = Text.Re(@"(?:^|(?<=[.!?,;:…\n–-]))[ \t]*(streich das|vergiss das|lösch das|scratch that|forget that|delete that)(?=[ \t]*(?:[.,;:!?…\n–-]|$))");
 
     public static string ApplySelfCorrections(string text)
     {
@@ -250,25 +269,60 @@ public static class TextPipeline
 
     static bool IsSentenceEnd(char c) => c is '.' or '!' or '?' or '\n';
 
+    /// <summary>Abkürzungen, die nie am Satzende stehen („Dr. Müller“, „z. B. morgen“) – Text bis vor den Punkt.</summary>
+    static readonly Regex AbbreviationBeforeDot = Text.Re(@"(?<![\p{L}\p{N}])(?:z|z\. ?b|d|d\. ?h|u|dr|prof|nr|ca|bzw|evtl|ggf|inkl|bspw|vgl|mr|mrs|st)$");
+
+    static readonly HashSet<string> Months = new()
+    {
+        "januar", "jänner", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember",
+    };
+
+    /// <summary>Punkt mitten im Satz: „15.30 Uhr“, „am 3. Mai“, „Dr. Müller“.</summary>
+    static bool IsInnerDot(string s, int i)
+    {
+        if (s[i] != '.') return false;
+        bool afterDigit = i > 0 && char.IsDigit(s[i - 1]);
+        if (afterDigit && i + 1 < s.Length && char.IsDigit(s[i + 1])) return true;
+        int a = i + 1;
+        while (a < s.Length && Text.IsHSpace(s[a])) a++;
+        int b = a;
+        while (b < s.Length && char.IsLetter(s[b])) b++;
+        if (afterDigit) return a < b && (char.IsLower(s[a]) || Months.Contains(s[a..b].ToLowerInvariant()));
+        return a < s.Length && AbbreviationBeforeDot.IsMatch(s[..i]);
+    }
+
+    /// <summary>Wo die Korrektur endet – Punkt und Komma in Zahlen („4,50“) und Abkürzungen („ca. 6“) zählen nicht.</summary>
+    static int CorrectionEnd(string s)
+    {
+        for (int i = 0; i < s.Length; i++)
+        {
+            bool inNumber = i > 0 && i + 1 < s.Length && char.IsDigit(s[i - 1]) && char.IsDigit(s[i + 1]);
+            if (s[i] is ';' || s[i] == ',' && !inNumber || IsSentenceEnd(s[i]) && !IsInnerDot(s, i)) return i;
+        }
+        return s.Length;
+    }
+
+    static int LastSentenceEnd(string s)
+    {
+        for (int i = s.Length - 1; i >= 0; i--) if (IsSentenceEnd(s[i]) && !IsInnerDot(s, i)) return i;
+        return -1;
+    }
+
+    static bool IsNumber(string word) => word.Any(char.IsDigit) || NumberWords.Contains(TrimPunctuation(word.ToLowerInvariant()));
+
     static string? CorrectOnce(string text)
     {
-        var lower = text.ToLowerInvariant();
         // 1) „streich das“
-        foreach (var marker in ScratchMarkers)
+        if (Scratch.Match(text) is { Success: true } scratch)
         {
-            int lo = lower.IndexOf(marker, StringComparison.Ordinal);
-            if (lo < 0) continue;
-            int hi = lo + marker.Length;
-            bool startOk = lo == 0 || !char.IsLetter(text[lo - 1]);
-            bool endOk = hi == text.Length || !char.IsLetter(text[hi]);
-            if (!startOk || !endOk) continue;
+            int lo = scratch.Groups[1].Index, hi = lo + scratch.Groups[1].Length;
             var before = Text.TrimH(text[..lo]);
-            var after = new string(text[hi..].SkipWhile(c => ".,;:!?… ".Contains(c)).ToArray());
+            var after = new string(text[hi..].SkipWhile(c => ".,;:!?…–- ".Contains(c)).ToArray());
             bool endsSentence = before.Length == 0 || IsSentenceEnd(before[^1]);
             if (!endsSentence)
             {
                 // mitten im Satz: alles ab Satzanfang fällt weg
-                int cut = LastIndexWhere(before, IsSentenceEnd);
+                int cut = LastSentenceEnd(before);
                 before = cut >= 0 ? before[..(cut + 1)] : "";
             }
             else
@@ -276,7 +330,7 @@ public static class TextPipeline
                 // eigener Satz: vorherigen Satz entfernen
                 var b = before;
                 if (b.Length > 0 && ".!?".Contains(b[^1])) b = b[..^1];
-                int cut = LastIndexWhere(b, IsSentenceEnd);
+                int cut = LastSentenceEnd(b);
                 before = cut >= 0 ? b[..(cut + 1)] : "";
             }
             return Text.TrimH(before + " " + after);
@@ -289,12 +343,12 @@ public static class TextPipeline
             if (!match.Success) continue;
             var left = text[..match.Index];
             var right = text[(match.Index + match.Length)..];
-            int corrEnd = IndexWhere(right, c => ".!?;,\n".Contains(c));
-            var correction = Text.TrimH(corrEnd >= 0 ? right[..corrEnd] : right);
+            var correction = Text.TrimH(right[..CorrectionEnd(right)]);
             var corrWords = correction.Split(' ', StringSplitOptions.RemoveEmptyEntries);
             if (corrWords.Length == 0) continue;
-            var first = corrWords[0].ToLowerInvariant();
-            int sentenceStart = LastIndexWhere(left, IsSentenceEnd) + 1;
+            var first = TrimPunctuation(corrWords[0].ToLowerInvariant());
+            if (first.Length == 0) continue;
+            int sentenceStart = LastSentenceEnd(left) + 1;
             var head = left[..sentenceStart];
             var sentence = left[sentenceStart..];
             var words = sentence.Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
@@ -305,7 +359,8 @@ public static class TextPipeline
             {
                 if (TrimPunctuation(words[i].ToLowerInvariant()) == first) { cutAt = i; break; }
             }
-            if (cutAt == null && corrWords.Length == 1 && words.Count >= 2) cutAt = words.Count - 1;
+            // Einzelnes Wort ersetzt das letzte – eine Zahl aber nur eine Zahl („5 Stühle, ich meine 6“ ergäbe sonst „5 6“)
+            if (cutAt == null && corrWords.Length == 1 && words.Count >= 2 && (!IsNumber(first) || IsNumber(words[^1]))) cutAt = words.Count - 1;
             // Nicht sicher, was korrigiert wird: Text unverändert lassen
             if (cutAt is not int c) continue;
             words.RemoveRange(c, words.Count - c);
@@ -322,18 +377,6 @@ public static class TextPipeline
         while (a < b && char.IsPunctuation(s[a])) a++;
         while (b > a && char.IsPunctuation(s[b - 1])) b--;
         return s[a..b];
-    }
-
-    static int LastIndexWhere(string s, Func<char, bool> f)
-    {
-        for (int i = s.Length - 1; i >= 0; i--) if (f(s[i])) return i;
-        return -1;
-    }
-
-    static int IndexWhere(string s, Func<char, bool> f)
-    {
-        for (int i = 0; i < s.Length; i++) if (f(s[i])) return i;
-        return -1;
     }
 
     // ───────────────────────── Aufzählungen
@@ -365,7 +408,7 @@ public static class TextPipeline
     public static string FormatLists(string text)
     {
         var all = string.Join("|", Ordinals.SelectMany(o => o));
-        var matches = Text.Re(@"(?<![\p{L}])(" + all + @")(?![\p{L}])[,:]?").Matches(text);
+        var matches = Text.Re(@"(?<![\p{L}])(" + all + @")(?:\s+of\s+all)?(?![\p{L}])[,:]?").Matches(text);
         if (matches.Count < 2) return text;
         var ranks = new List<int>();
         foreach (Match m in matches)
@@ -401,7 +444,8 @@ public static class TextPipeline
         }
         var list = string.Join("\n", items.Select((it, i) => $"{i + 1}. {it}"));
         if (intro.Length == 0) return list;
-        if (!intro.EndsWith(':')) intro = intro.Trim('.') + ":";
+        if (intro[^1] == '\n') return intro + list;
+        if (!":?!".Contains(intro[^1])) intro = intro.Trim('.') + ":";
         return intro + "\n" + list;
     }
 
@@ -412,7 +456,7 @@ public static class TextPipeline
     public static string FixSpacing(string s)
     {
         var t = CollapseSpaces(s);
-        t = Text.Replace(t, @"[ \t]+([,.;:!?…)\]])", "$1");   // kein Leerzeichen vor Satzzeichen
+        t = Text.Replace(t, @"[ \t]+([,;:!?…)\]]|\.(?![\p{L}\p{N}]))", "$1");   // kein Leerzeichen vor Satzzeichen (aber „mit .NET“)
         t = Text.Replace(t, @"([(\[])[ \t]+", "$1");          // keins nach öffnender Klammer
         t = Text.Replace(t, @",\s*,", ",");                   // doppelte Kommas
         t = Text.Replace(t, @"([,;])(\p{L})", "$1 $2");       // Leerzeichen nach Komma/Semikolon
@@ -441,7 +485,7 @@ public static class TextPipeline
             char c = chars[i];
             if (capNext && char.IsLetter(c))
             {
-                chars[i] = char.ToUpperInvariant(c);
+                if (!KeepsLowerStart(s, i)) chars[i] = char.ToUpperInvariant(c);
                 capNext = false;
             }
             else if (c == '\n')
@@ -477,8 +521,20 @@ public static class TextPipeline
         return new string(chars);
     }
 
+    /// <summary>Wörter mit eigener Schreibweise: „iPhone“, „eBay“, „.env“, E-Mail-Adressen und Links.</summary>
+    static bool KeepsLowerStart(string s, int i)
+    {
+        if (i > 0 && s[i - 1] == '.' && (i == 1 || char.IsWhiteSpace(s[i - 2]))) return true;
+        int e = i;
+        while (e < s.Length && char.IsLetter(s[e])) e++;
+        if (char.IsLower(s[i]) && s[i..e].Any(char.IsUpper)) return true;
+        while (e < s.Length && !char.IsWhiteSpace(s[e])) e++;
+        var word = s[i..e];
+        return word.Contains('@') || word.Contains("://");
+    }
+
     public static string CapitalizeFirst(string s) =>
-        s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+        s.Length == 0 || KeepsLowerStart(s, 0) ? s : char.ToUpperInvariant(s[0]) + s[1..];
 
     /// <summary>Satzende ergänzen, wenn es wie ein Satz aussieht (mind. 3 Wörter, endet mit Buchstabe/Zahl).</summary>
     public static string EnsureFinalPunctuation(string s)

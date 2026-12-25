@@ -56,7 +56,7 @@ Installiert wird nur für deinen Nutzer, nach `~/.local/share/fluester/app`. Der
 | Command Mode | Text markieren → **Strg rechts + Umschalt halten** → „mach das kürzer“ |
 | Abbrechen | **Esc** |
 | Zeilenumbruch | „neue Zeile“, „neuer Absatz“ |
-| Korrigieren | „um 3, ich meine um 4“ → „um 4“ · „streich das“ |
+| Korrigieren | „um 3, ich meine um 4“ → „um 4“ · „streich das“ (als eigener Einwurf) |
 | Liste | „erstens Milch, zweitens Brot, drittens Eier“ |
 
 ### App-Fenster

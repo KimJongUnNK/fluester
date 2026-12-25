@@ -3,7 +3,7 @@
 use crate::app::Ctx;
 use crate::net::{self, Job, Shared};
 use crate::platform::{LANGUAGES, Os};
-use crate::providers::WHISPER;
+use crate::providers::{WHISPER, WhisperModel};
 use crate::theme;
 use crate::widgets::{self, card, divider, section, toggle_row};
 use egui::{RichText, Ui};
@@ -15,6 +15,46 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub struct Downloads {
     pub jobs: HashMap<&'static str, (Shared<()>, Arc<AtomicBool>)>,
+}
+
+impl Downloads {
+    /// Fortschritt eines laufenden Downloads (0…1).
+    pub fn running(&self) -> Option<f32> {
+        self.jobs.values().find_map(|(s, _)| match &*s.lock().unwrap() {
+            Job::Running(f) => Some(*f),
+            _ => None,
+        })
+    }
+
+    /// Fertig geladenes Modell abholen.
+    fn take_done(&mut self) -> Option<&'static str> {
+        let id = self.jobs.iter().find(|(_, (s, _))| matches!(*s.lock().unwrap(), Job::Done(())))?.0;
+        self.jobs.remove_entry(*id).map(|(id, _)| id)
+    }
+
+    /// Fenster geht zu: Downloads abbrechen und kurz warten, bis die angefangenen Dateien gelöscht sind.
+    pub fn stop(&self) {
+        for (_, cancel) in self.jobs.values() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        let start = std::time::Instant::now();
+        while self.running().is_some() && start.elapsed().as_millis() < 1000 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+}
+
+/// Fertig geladen → gleich auswählen. Läuft in jedem Bild, auch wenn man inzwischen auf einer anderen Seite ist.
+pub fn select_finished(ctx: &mut Ctx) {
+    if let Some(id) = ctx.ui.downloads.take_done() {
+        ctx.store.set_str(ctx.os.fields().whisper_model, id);
+    }
+}
+
+/// Das eingestellte Whisper-Modell (unbekannt: das empfohlene, wie in den Apps).
+pub fn selected_model(ctx: &Ctx) -> &'static WhisperModel {
+    let id = ctx.store.str(ctx.os.fields().whisper_model, "");
+    WHISPER.iter().find(|m| m.id == id).unwrap_or(&WHISPER[0])
 }
 
 pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
@@ -67,11 +107,6 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
             }
             let installed = net::model_installed(&dir, m.file);
             let job = ctx.ui.downloads.jobs.get(m.id).map(|(s, _)| s.lock().unwrap().clone());
-            // Fertig geladen → gleich auswählen
-            if let Some(Job::Done(())) = job {
-                ctx.ui.downloads.jobs.remove(m.id);
-                select = Some(m.id);
-            }
             let help = format!("{} · {} MB", m.note, m.size_mb);
             widgets::row(ui, &p, m.name, &help, |ui| match &job {
                 Some(Job::Running(f)) => {
@@ -140,4 +175,39 @@ fn delete_model(os: crate::platform::Os, file: std::path::PathBuf) {
         let _ = crate::ipc::request(os, "unload-model", serde_json::json!({}));
         let _ = std::fs::remove_file(&file);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finished_downloads_are_collected_once() {
+        let mut d = Downloads::default();
+        let slot: Shared<()> = Default::default();
+        *slot.lock().unwrap() = Job::Running(0.4);
+        d.jobs.insert("small", (slot.clone(), Default::default()));
+        assert_eq!((d.running(), d.take_done()), (Some(0.4), None));
+        *slot.lock().unwrap() = Job::Done(());
+        assert_eq!((d.running(), d.take_done()), (None, Some("small")));
+        assert_eq!(d.take_done(), None);
+    }
+
+    #[test]
+    fn stop_cancels_and_waits() {
+        let mut d = Downloads::default();
+        let slot: Shared<()> = Default::default();
+        let cancel: Arc<AtomicBool> = Default::default();
+        *slot.lock().unwrap() = Job::Running(0.1);
+        d.jobs.insert("base", (slot.clone(), cancel.clone()));
+        let t = std::thread::spawn(move || {
+            while !cancel.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            *slot.lock().unwrap() = Job::Failed("Abgebrochen".into());
+        });
+        d.stop();
+        assert_eq!(d.running(), None);
+        t.join().unwrap();
+    }
 }

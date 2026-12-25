@@ -25,6 +25,8 @@ function Step($t) { Write-Host "> $t" -ForegroundColor White }
 function Ok($t) { Write-Host "OK  $t" -ForegroundColor Green }
 function Fail($t) { Write-Host "X   $t" -ForegroundColor Red; throw $t }
 
+function Quoted($t) { "'" + ($t -replace "'", "''") + "'" }   # Pfad als Text in einem Skript (C:\Users\O'Neil)
+
 function Stop-Fluester {
     Get-Process -Name 'Fluester', 'fluester-ui' -ErrorAction SilentlyContinue | ForEach-Object {
         try { $_.CloseMainWindow() | Out-Null; if (-not $_.WaitForExit(1500)) { $_.Kill() } } catch { }
@@ -81,9 +83,32 @@ try {
     Stop-Fluester
 
     Step "Installiere nach $Dest ..."
-    if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
-    New-Item -ItemType Directory -Path $Dest -Force | Out-Null
-    Copy-Item -Path (Join-Path $out '*') -Destination $Dest -Recurse -Force
+    # Alte Version erst umbenennen und nur bei Erfolg loeschen - sonst ist sie bei gesperrtem Ordner oder voller Platte weg
+    $old = "$Dest.alt"
+    if (Test-Path $Dest) {
+        if (Test-Path $old) { Remove-Item $old -Recurse -Force }
+        for ($i = 0; $i -lt 10; $i++) {
+            try { Rename-Item -LiteralPath $Dest -NewName (Split-Path $old -Leaf); break }
+            catch {
+                if ($i -lt 9) { Start-Sleep -Milliseconds 500; continue }
+                if ($update -and $env:FLUESTER_NO_START -ne '1') { Start-Process -FilePath $Exe }
+                Fail "$Dest ist gesperrt. Bitte Fenster und Konsolen schliessen, die diesen Ordner offen haben, und erneut versuchen."
+            }
+        }
+    }
+    try {
+        New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+        Copy-Item -Path (Join-Path $out '*') -Destination $Dest -Recurse -Force
+    } catch {
+        $err = $_
+        if (Test-Path $old) {
+            if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
+            Rename-Item -LiteralPath $old -NewName (Split-Path $Dest -Leaf)
+            if ($update -and $env:FLUESTER_NO_START -ne '1') { Start-Process -FilePath $Exe }
+        }
+        Fail "Kopieren fehlgeschlagen: $err"
+    }
+    if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
     # Herkunft "Internet" entfernen, damit SmartScreen nicht bei jedem Start fragt
     Get-ChildItem $Dest -Recurse -File | Unblock-File
 
@@ -97,15 +122,17 @@ try {
 
     # Deinstallation unter Einstellungen > Apps
     $uninstallScript = Join-Path $Dest 'uninstall.ps1'
-    @"
+    $text = @"
 `$ErrorActionPreference = 'SilentlyContinue'
-Get-Process -Name 'Fluester' | Stop-Process -Force
+Get-Process -Name 'Fluester', 'fluester-ui' | Stop-Process -Force
 Remove-ItemProperty -Path '$RunKey' -Name 'Fluester'
-Remove-Item '$Shortcut'
+Remove-Item $(Quoted $Shortcut)
 Remove-Item '$UninstallKey' -Recurse
 Start-Sleep -Milliseconds 500
-Remove-Item '$Dest' -Recurse -Force
-"@ | Set-Content -Path $uninstallScript -Encoding UTF8
+Remove-Item $(Quoted $Dest) -Recurse -Force
+"@
+    # Immer mit BOM (PowerShell 7 schreibt bei UTF8 keins) - Windows PowerShell 5.1 liest sonst Umlaute in den Pfaden falsch
+    [IO.File]::WriteAllText($uninstallScript, $text, (New-Object Text.UTF8Encoding $true))
     $version = (Get-Item $Exe).VersionInfo.ProductVersion
     New-Item -Path $UninstallKey -Force | Out-Null
     Set-ItemProperty -Path $UninstallKey -Name 'DisplayName' -Value $Name

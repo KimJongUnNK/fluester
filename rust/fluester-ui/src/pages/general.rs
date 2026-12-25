@@ -25,10 +25,63 @@ pub fn hotkey_label(ctx: &Ctx) -> String {
     }
 }
 
+/// Was zum Diktieren noch fehlt – je ein Satz für den Nutzer, leer = startklar.
+pub fn missing(ui: &Ui, ctx: &mut Ctx) -> Vec<String> {
+    let mic = super::permissions::microphone_blocked(ui, ctx);
+    let mut out = Vec::new();
+    match ctx.store.str("engine", ctx.os.engines()[0].value).as_str() {
+        "whisperLocal" => {
+            let m = super::recognition::selected_model(ctx);
+            out.extend(model_missing(m.name, crate::net::model_installed(&ctx.paths.models, m.file), ctx.ui.downloads.running()));
+        }
+        // Nur über die laufende App: ohne sie fragt auf dem Mac der Schlüsselbund nach
+        "cloud" if ctx.link.running() => {
+            let id = ctx.store.raw("cloudTranscription").and_then(|c| c.get(if ctx.os == Os::Mac { "providerID" } else { "providerId" }));
+            let provider = crate::providers::by_id(id.and_then(Value::as_str).unwrap_or("groq"));
+            if provider.needs_key {
+                let st = &mut ctx.ui.speech_editor;
+                st.load_key(&ctx.secrets, provider.id);
+                out.extend(key_missing(provider.name, st.saved.as_deref()));
+            }
+        }
+        _ => {}
+    }
+    out.extend(mic.map(|help| mic_blocked(&help)));
+    out
+}
+
+fn model_missing(name: &str, installed: bool, download: Option<f32>) -> Option<String> {
+    match download {
+        _ if installed => None,
+        Some(f) => Some(format!("Whisper-Modell lädt noch ({:.0} %) – Fenster bis dahin offen lassen.", f * 100.0)),
+        None => Some(format!("Whisper-Modell fehlt – unter „Erkennung“ „{name}“ laden.")),
+    }
+}
+
+/// `saved` None = ließ sich nicht lesen – dann nichts behaupten.
+fn key_missing(provider: &str, saved: Option<&str>) -> Option<String> {
+    (saved == Some("")).then(|| format!("API-Schlüssel für {provider} fehlt – unter „Erkennung“ eintragen."))
+}
+
+fn mic_blocked(help: &str) -> String {
+    if help.is_empty() { "Mikrofon nicht freigegeben – unter „Berechtigungen“ prüfen.".into() } else { format!("Mikrofon nicht bereit. {help}") }
+}
+
+/// Eigene Hinweise ergänzen, die die App nicht schon selbst zum gleichen Thema meldet.
+fn add_missing(problems: &mut Vec<String>, missing: Vec<String>) {
+    for m in missing {
+        let topic = ["Whisper-Modell", "API-Schlüssel", "Mikrofon"].into_iter().find(|t| m.starts_with(t)).unwrap_or(&m);
+        if !problems.iter().any(|p| p.contains(topic)) {
+            problems.push(m);
+        }
+    }
+}
+
 /// Statuskarte: läuft die App, hört sie zu, gibt es Probleme? Darunter ein Feld zum Ausprobieren.
 pub fn status_card(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     let key = hotkey_label(ctx);
+    let missing = missing(ui, ctx);
     let link = ctx.link.get();
     let (color, text) = match link.running {
         None => (p.dim, "Verbinde …"),
@@ -36,6 +89,7 @@ pub fn status_card(ui: &mut Ui, ctx: &mut Ctx) {
         Some(true) => match link.state() {
             "recording" => (theme::BAD, "Hört zu"),
             "processing" => (theme::WARN, "Erkennt …"),
+            _ if !missing.is_empty() => (theme::WARN, "Noch nicht startklar"),
             _ => (theme::GOOD, "Bereit"),
         },
     };
@@ -85,6 +139,7 @@ pub fn status_card(ui: &mut Ui, ctx: &mut Ctx) {
         if hotkey_off && problems.is_empty() {
             problems.push("Die Diktat-Taste ist gerade nicht aktiv – Berechtigungen prüfen.".into());
         }
+        add_missing(&mut problems, missing);
         if !problems.is_empty() {
             ui.add_space(10.0);
             divider(ui, &p);
@@ -119,6 +174,12 @@ pub fn apply_captured_key(store: &mut crate::store::Store, v: &Value) {
     }
 }
 
+/// Ist schon eine eigene Taste aufgenommen? Mac: −1 = keine (0 ist die Taste A). Windows/Linux: 0 = keine – die App fiele
+/// mit „Eigene Taste“ still auf Strg rechts zurück.
+fn has_custom_key(os: Os, store: &crate::store::Store) -> bool {
+    store.int("customHotkeyCode", -1) >= if os == Os::Mac { 0 } else { 1 }
+}
+
 /// Auswahl der Diktat-Taste inkl. „Eigene Taste aufnehmen“ (die App fängt die Taste mit ihrem eigenen Hook).
 pub fn hotkey_picker(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
@@ -133,7 +194,7 @@ pub fn hotkey_picker(ui: &mut Ui, ctx: &mut Ctx) {
     let mut options: Vec<(&str, &str)> = os.hotkeys().iter().map(|c| (c.value, c.label)).collect();
     let custom_name = store.str("customHotkeyName", "");
     let custom_label = if custom_name.is_empty() { "Eigene Taste".to_string() } else { format!("Eigene: {custom_name}") };
-    if store.int("customHotkeyCode", -1) >= 0 || store.str("hotkey", "") == "custom" {
+    if has_custom_key(os, store) || store.str("hotkey", "") == "custom" {
         options.push(("custom", custom_label.as_str()));
     }
     let help = match os {
@@ -206,7 +267,8 @@ pub fn mic_picker(ui: &mut Ui, ctx: &mut Ctx) {
         let name = list.iter().find(|(i, _, _)| *i == v).map(|(_, _, n)| n.clone()).unwrap_or_default();
         ctx.store.set_str(key, &v);
         ctx.store.set_str("microphoneName", &name);
-        *ctx.ui.mic_test.lock().unwrap() = Job::Idle;
+        // Neues Feld statt `Idle`: Ein laufender Test des alten Mikrofons meldet sich sonst noch hier
+        ctx.ui.mic_test = Default::default();
     }
     if refresh {
         ipc::spawn(ui.ctx(), ctx.os, &ctx.ui.mics, "mics", json!({}));
@@ -242,7 +304,12 @@ pub fn mic_picker(ui: &mut Ui, ctx: &mut Ctx) {
         Job::Done(v) => {
             let peak = v.get("peak").and_then(Value::as_f64).unwrap_or(0.0) as f32;
             let (c, t) = level_text(peak);
-            ui.colored_label(c, t);
+            match super::permissions::microphone_blocked(ui, ctx) {
+                Some(help) if peak < QUIET => widgets::callout(ui, &p, widgets::Callout::Error, &format!("Es kommt kein Ton an. {}", mic_blocked(&help))),
+                _ => {
+                    ui.colored_label(c, t);
+                }
+            }
         }
         Job::Failed(e) => {
             widgets::callout(ui, &p, widgets::Callout::Error, e);
@@ -255,11 +322,17 @@ fn level_color(peak: f32) -> egui::Color32 {
     level_text(peak).0
 }
 
+/// Darunter ist die Aufnahme zu leise.
+const QUIET: f32 = 0.08;
+
 /// Bewertung des Pegels (Spitze 0…1).
 pub fn level_text(peak: f32) -> (egui::Color32, &'static str) {
-    if peak < 0.02 {
+    if peak < 0.005 {
+        // Auch ein stiller Raum rauscht: praktisch null heißt gesperrt oder stumm, nicht „zu leise gesprochen“
+        (theme::BAD, "Es kommt kein Ton an – Stummtaste am Mikrofon prüfen, sonst die Mikrofon-Freigabe (Berechtigungen).")
+    } else if peak < 0.02 {
         (theme::BAD, "Nichts zu hören – stummgeschaltet oder falsches Mikrofon?")
-    } else if peak < 0.08 {
+    } else if peak < QUIET {
         (theme::WARN, "Sehr leise – näher ran oder Eingangspegel erhöhen.")
     } else if peak > 0.98 {
         (theme::WARN, "Übersteuert – etwas leiser oder weiter weg.")
@@ -364,5 +437,46 @@ mod tests {
         assert_eq!((s.str("hotkey", ""), s.int("customHotkeyCode", -1), s.str("customHotkeyName", "")), ("custom".into(), 0, "A".into()));
         apply_captured_key(&mut s, &json!({ "ok": true, "code": 111, "name": "F12", "hotkey": "custom" }));
         assert_eq!(s.int("customHotkeyCode", -1), 111);
+    }
+
+    #[test]
+    fn custom_key_is_only_offered_when_recorded() {
+        let dir = std::env::temp_dir().join(format!("fluester-ui-eigene-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = crate::store::Store::open(dir.join("settings.json"));
+        assert!(!has_custom_key(Os::Windows, &s));
+        s.set_int("customHotkeyCode", 0); // schreibt die Windows-App als Standard
+        assert!(!has_custom_key(Os::Windows, &s) && !has_custom_key(Os::Linux, &s));
+        assert!(has_custom_key(Os::Mac, &s)); // Taste A
+        s.set_int("customHotkeyCode", 124);
+        assert!(has_custom_key(Os::Windows, &s));
+    }
+
+    #[test]
+    fn missing_parts_are_named() {
+        assert_eq!(model_missing("Small", true, None), None);
+        assert_eq!(model_missing("Small", true, Some(0.5)), None);
+        assert_eq!(model_missing("Small", false, None).unwrap(), "Whisper-Modell fehlt – unter „Erkennung“ „Small“ laden.");
+        assert!(model_missing("Small", false, Some(0.426)).unwrap().contains("(43 %)"));
+        assert_eq!(key_missing("Groq", Some("k")), None);
+        assert_eq!(key_missing("Groq", None), None);
+        assert!(key_missing("Groq", Some("")).unwrap().starts_with("API-Schlüssel für Groq fehlt"));
+        assert_eq!(mic_blocked("Gesperrt: …"), "Mikrofon nicht bereit. Gesperrt: …");
+    }
+
+    #[test]
+    fn hints_are_not_doubled() {
+        let mut p = vec!["Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon".to_string()];
+        add_missing(&mut p, vec![model_missing("Small", false, None).unwrap(), mic_blocked("Gesperrt: …")]);
+        assert_eq!(p.len(), 2);
+        assert!(p[1].starts_with("Whisper-Modell fehlt"));
+    }
+
+    #[test]
+    fn no_signal_is_not_called_quiet() {
+        assert!(level_text(0.0).1.starts_with("Es kommt kein Ton an"));
+        assert!(level_text(0.004).1.contains("Berechtigungen"));
+        assert!(level_text(0.05).1.starts_with("Sehr leise"));
+        assert_eq!(level_text(0.4).1, "Klingt gut.");
     }
 }

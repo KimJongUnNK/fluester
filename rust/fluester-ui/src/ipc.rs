@@ -148,7 +148,22 @@ fn connect_and_exchange(addr: &Address, line: &str, timeout: Duration) -> Result
         }
         Address::Pipe(name) => {
             // Named Pipe: wie eine Datei öffnen. Kein eigenes Zeitlimit – das übernimmt `request` per Thread.
-            let f = std::fs::OpenOptions::new().read(true).write(true).open(name).map_err(|_| Error::NotRunning)?;
+            // Die App legt nach jeder Verbindung die nächste Pipe erst an; kommen zwei Anfragen zugleich, ist sie kurz
+            // „belegt“ (ERROR_PIPE_BUSY) – das heißt nicht, dass Flüster nicht läuft.
+            const PIPE_BUSY: i32 = 231;
+            let start = Instant::now();
+            let f = loop {
+                match std::fs::OpenOptions::new().read(true).write(true).open(name) {
+                    Ok(f) => break f,
+                    Err(e) if e.raw_os_error() == Some(PIPE_BUSY) => {
+                        if start.elapsed() >= timeout {
+                            return Err(Error::Broken("Flüster ist beschäftigt".into()));
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => return Err(Error::NotRunning),
+                }
+            };
             exchange(f, line)
         }
     }
@@ -238,6 +253,12 @@ impl Link {
             }
         });
         link
+    }
+
+    /// Verbindung mit festem Stand, ohne Hintergrund-Thread.
+    #[cfg(test)]
+    pub fn fixed(os: Os, state: LinkState) -> Link {
+        Link { os, state: Arc::new(Mutex::new(state)) }
     }
 
     fn poll(&self, ui: &egui::Context) {
@@ -369,6 +390,77 @@ mod tests {
         });
         let r = request_at(&Address::Unix(path), "status", json!({}), Duration::from_millis(300));
         assert!(matches!(r, Err(Error::Broken(_))), "{r:?}");
+        h.join().unwrap();
+    }
+}
+
+#[cfg(all(test, windows))]
+mod pipe_tests {
+    use super::*;
+    use std::os::windows::io::FromRawHandle;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateNamedPipeW(name: *const u16, open: u32, mode: u32, max: u32, out: u32, inp: u32, timeout: u32, sec: *const u8) -> isize;
+        fn ConnectNamedPipe(pipe: isize, overlapped: *const u8) -> i32;
+    }
+
+    fn name(test: &str) -> String {
+        format!(r"\\.\pipe\fluester-ui-test-{}-{test}", std::process::id())
+    }
+
+    /// Eine Instanz der Pipe (Duplex, Bytes, blockierend) – wie der Server der App.
+    fn instance(name: &str) -> isize {
+        let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+        // SAFETY: nullterminierter Name, keine weiteren Zeiger.
+        let h = unsafe { CreateNamedPipeW(wide.as_ptr(), 3, 0, 255, 4096, 4096, 0, std::ptr::null()) };
+        assert_ne!(h, -1);
+        h
+    }
+
+    fn serve(pipe: isize, delay: Duration) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            // SAFETY: gültige Pipe aus `instance`, wird genau einmal übernommen.
+            let mut f = unsafe {
+                ConnectNamedPipe(pipe, std::ptr::null());
+                std::fs::File::from_raw_handle(pipe as _)
+            };
+            let mut line = String::new();
+            BufReader::new(f.try_clone().unwrap()).read_line(&mut line).unwrap();
+            std::thread::sleep(delay);
+            let _ = f.write_all(b"{\"ok\":true,\"state\":\"idle\"}\n");
+            let _ = f.sync_all(); // warten, bis der Client gelesen hat
+        })
+    }
+
+    #[test]
+    fn busy_pipe_is_not_a_stopped_app() {
+        let n = name("belegt");
+        let first = serve(instance(&n), Duration::from_millis(300));
+        let a = Address::Pipe(n.clone());
+        let b = a.clone();
+        let t = std::thread::spawn(move || request_at(&b, "status", json!({}), Duration::from_secs(3)));
+        std::thread::sleep(Duration::from_millis(80));
+        // Einzige Instanz vergeben; die nächste legt die App erst gleich an
+        let n2 = n.clone();
+        let next = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            serve(instance(&n2), Duration::ZERO)
+        });
+        let r = request_at(&a, "mics", json!({}), Duration::from_secs(3));
+        assert_eq!(r.unwrap()["state"], "idle");
+        assert_eq!(t.join().unwrap().unwrap()["state"], "idle");
+        first.join().unwrap();
+        next.join().unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn missing_and_silent_pipe() {
+        let t = Duration::from_millis(300);
+        assert_eq!(request_at(&Address::Pipe(name("fehlt")), "status", json!({}), t), Err(Error::NotRunning));
+        let n = name("stumm");
+        let h = serve(instance(&n), Duration::from_millis(900));
+        assert!(matches!(request_at(&Address::Pipe(n), "status", json!({}), t), Err(Error::Broken(_))));
         h.join().unwrap();
     }
 }

@@ -135,8 +135,12 @@ impl Onboarding {
         });
         egui::CentralPanel::default().frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(28, 8))).show(ui, |ui| {
             let w = ui.available_width() - 12.0;
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            // Eigene Kennung je Schritt – sonst übernimmt der nächste die Bildlaufposition
+            egui::ScrollArea::vertical().id_salt(self.step.title()).auto_shrink([false, false]).show(ui, |ui| {
                 ui.set_max_width(w);
+                if let Some(problem) = ctx.store.problem.clone() {
+                    widgets::callout(ui, &p, widgets::Callout::Warn, &problem);
+                }
                 self.body(ui, ctx);
                 ui.add_space(16.0);
             });
@@ -228,9 +232,14 @@ impl Onboarding {
                 }
             }
             Step::Done => centered(ui, "done", |ui| {
-                mark(ui, egui_phosphor::fill::CHECK, theme::GOOD);
+                let missing = general::missing(ui, ctx);
+                if missing.is_empty() {
+                    mark(ui, egui_phosphor::fill::CHECK, theme::GOOD);
+                } else {
+                    mark(ui, egui_phosphor::fill::WARNING, theme::WARN);
+                }
                 ui.add_space(18.0);
-                ui.label(RichText::new("Fertig!").size(30.0).bold());
+                ui.label(RichText::new(if missing.is_empty() { "Fertig!" } else { "Fast fertig" }).size(30.0).bold());
                 let place = match os {
                     Os::Mac => "Flüster wartet in der Menüleiste.",
                     Os::Windows => "Flüster wartet im Infobereich unten rechts.",
@@ -238,6 +247,9 @@ impl Onboarding {
                 };
                 ui.label(RichText::new(place).size(16.0).color(p.dim));
                 ui.add_space(14.0);
+                for m in &missing {
+                    widgets::callout(ui, &p, widgets::Callout::Warn, m);
+                }
                 let key = general::hotkey_label(ctx);
                 let mic = ctx.store.str("microphoneName", "");
                 let engine = ctx.store.str("engine", os.engines()[0].value);

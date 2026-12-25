@@ -24,21 +24,22 @@ impl Secrets {
         Secrets { os, file: paths.keys.clone() }
     }
 
-    pub fn get(&self, provider: &str) -> String {
+    /// Gespeicherter Schlüssel, leer = keiner. None = ließ sich nicht lesen (dann nicht als „keiner“ behandeln).
+    pub fn get(&self, provider: &str) -> Option<String> {
         match crate::ipc::request_at(&crate::ipc::address(self.os), "secret-get", serde_json::json!({ "provider": provider }), IPC_TIMEOUT) {
-            Ok(v) => return v.get("key").and_then(Value::as_str).unwrap_or("").to_string(),
+            Ok(v) => return Some(v.get("key").and_then(Value::as_str).unwrap_or("").to_string()),
             // App läuft, antwortet aber nicht sauber: auf dem Mac nicht am Schlüsselbund vorbei (der würde nachfragen)
-            Err(e) if self.os == Os::Mac && !matches!(e, crate::ipc::Error::NotRunning | crate::ipc::Error::Unknown) => return String::new(),
+            Err(e) if self.os == Os::Mac && !matches!(e, crate::ipc::Error::NotRunning | crate::ipc::Error::Unknown) => return None,
             Err(_) => {}
         }
         self.get_direct(provider)
     }
 
-    fn get_direct(&self, provider: &str) -> String {
+    fn get_direct(&self, provider: &str) -> Option<String> {
         match (self.os, &self.file) {
-            (Os::Mac, _) => keychain::get(provider).unwrap_or_default(),
-            (_, Some(f)) => load(f, self.os).get(provider).and_then(Value::as_str).unwrap_or("").to_string(),
-            _ => String::new(),
+            (Os::Mac, _) => keychain::get(provider),
+            (_, Some(f)) => Some(load(f, self.os).ok()?.get(provider).and_then(Value::as_str).unwrap_or("").to_string()),
+            _ => None,
         }
     }
 
@@ -57,7 +58,17 @@ impl Secrets {
         match (self.os, &self.file) {
             (Os::Mac, _) => keychain::set(provider, key),
             (_, Some(f)) => {
-                let mut all = load(f, self.os);
+                let mut all = match load(f, self.os) {
+                    Ok(all) => all,
+                    // Nicht entschlüsselbar oder kaputt: wie die App erst sichern, sonst wären die übrigen Schlüssel weg
+                    Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+                        let mut copy = f.clone().into_os_string();
+                        copy.push(format!(".kaputt-{}", chrono::Local::now().format("%Y%m%d-%H%M%S")));
+                        std::fs::copy(f, copy).map_err(|e| format!("Schlüsseldatei nicht lesbar: {e}"))?;
+                        Map::new()
+                    }
+                    Err(e) => return Err(format!("Schlüsseldatei nicht lesbar: {e}")),
+                };
                 if key.is_empty() {
                     all.remove(provider);
                 } else {
@@ -72,12 +83,17 @@ impl Secrets {
     }
 }
 
-fn load(file: &Path, os: Os) -> Map<String, Value> {
-    let Ok(raw) = std::fs::read(file) else { return Map::new() };
+/// Alle Schlüssel. Fehlt die Datei: leer; nicht entschlüsselbar oder kein JSON: `InvalidData`.
+fn load(file: &Path, os: Os) -> std::io::Result<Map<String, Value>> {
+    let raw = match std::fs::read(file) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(e),
+    };
     let plain = if os == Os::Windows { dpapi::unprotect(&raw).unwrap_or_default() } else { raw };
     match serde_json::from_slice::<Value>(&plain) {
-        Ok(Value::Object(m)) => m,
-        _ => Map::new(),
+        Ok(Value::Object(m)) => Ok(m),
+        _ => Err(std::io::ErrorKind::InvalidData.into()),
     }
 }
 
@@ -200,10 +216,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let paths = Paths { settings: dir.join("s.json"), history: dir.join("h.json"), keys: Some(dir.join("keys.json")), models: dir.join("m") };
         let s = Secrets::new(Os::Linux, &paths);
-        assert_eq!(s.get_direct("groq"), "");
+        assert_eq!(s.get_direct("groq").unwrap(), "");
         s.set_direct("groq", "geheim").unwrap();
         s.set_direct("openai", "zwei").unwrap();
-        assert_eq!(s.get_direct("groq"), "geheim");
+        assert_eq!(s.get_direct("groq").unwrap(), "geheim");
         // Gleiches Format wie FileSecretStore in C#
         let v: Value = serde_json::from_slice(&std::fs::read(dir.join("keys.json")).unwrap()).unwrap();
         assert_eq!(v["openai"], "zwei");
@@ -213,7 +229,23 @@ mod tests {
             assert_eq!(std::fs::metadata(dir.join("keys.json")).unwrap().permissions().mode() & 0o777, 0o600);
         }
         s.set_direct("groq", "").unwrap();
-        assert_eq!(s.get_direct("groq"), "");
-        assert_eq!(s.get_direct("openai"), "zwei");
+        assert_eq!(s.get_direct("groq").unwrap(), "");
+        assert_eq!(s.get_direct("openai").unwrap(), "zwei");
+    }
+
+    #[test]
+    fn unreadable_key_file_is_kept_before_overwriting() {
+        let dir = std::env::temp_dir().join(format!("fluester-ui-keys-kaputt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("keys.json");
+        std::fs::write(&file, "{ kaputt").unwrap();
+        let paths = Paths { settings: dir.join("s.json"), history: dir.join("h.json"), keys: Some(file), models: dir.join("m") };
+        let s = Secrets::new(Os::Linux, &paths);
+        assert_eq!(s.get_direct("groq"), None);
+        s.set_direct("groq", "neu").unwrap();
+        assert_eq!(s.get_direct("groq").unwrap(), "neu");
+        let copy = std::fs::read_dir(&dir).unwrap().flatten().find(|e| e.file_name().to_string_lossy().starts_with("keys.json.kaputt-")).unwrap();
+        assert_eq!(std::fs::read_to_string(copy.path()).unwrap(), "{ kaputt");
     }
 }

@@ -201,6 +201,38 @@ pub fn model_installed(dir: &Path, file: &str) -> bool {
     std::fs::metadata(dir.join(file)).map(|m| m.len() > 10_000_000).unwrap_or(false)
 }
 
+/// Was der Lese-Thread eines Downloads meldet.
+enum Part {
+    Size(Option<u64>),
+    Data(Vec<u8>),
+    End,
+}
+
+/// So lange darf ein Download ohne neue Daten hängen.
+const STALL: Duration = Duration::from_secs(60);
+
+/// Adresse abrufen und stückweise weitergeben. Blockiert – eigener Thread; endet, wenn niemand mehr zuhört.
+fn fetch(url: &str, tx: &std::sync::mpsc::SyncSender<Result<Part, String>>) -> Result<(), String> {
+    let resp = agent(Duration::from_secs(24 * 60 * 60)).get(url).call().map_err(net_err)?;
+    let status = resp.status().as_u16();
+    if status != 200 {
+        return Err(format!("Download fehlgeschlagen (HTTP {status})"));
+    }
+    let size = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
+    let mut reader = resp.into_body().into_reader();
+    let mut buf = vec![0u8; 1 << 16];
+    let mut part = Part::Size(size);
+    while tx.send(Ok(part)).is_ok() {
+        let n = reader.read(&mut buf).map_err(|e| format!("Download abgebrochen: {e}"))?;
+        if n == 0 {
+            let _ = tx.send(Ok(Part::End));
+            break;
+        }
+        part = Part::Data(buf[..n].to_vec());
+    }
+    Ok(())
+}
+
 /// Download mit Fortschritt; erst `.download`, dann umbenennen – nie halbe Modelle. `cancel` bricht ab.
 pub fn download(url_: &str, dest: PathBuf, size_hint: u64, progress: Shared<()>, cancel: Arc<AtomicBool>, ctx: egui::Context) -> Result<(), String> {
     let tmp = dest.with_extension("bin.download");
@@ -208,28 +240,40 @@ pub fn download(url_: &str, dest: PathBuf, size_hint: u64, progress: Shared<()>,
         if let Some(d) = dest.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        let resp = agent(Duration::from_secs(60 * 60)).get(url_).call().map_err(net_err)?;
-        let status = resp.status().as_u16();
-        if status != 200 {
-            return Err(format!("Download fehlgeschlagen (HTTP {status})"));
-        }
-        let expected: Option<u64> = resp.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|s| s.parse().ok());
-        let total = expected.unwrap_or(size_hint).max(1);
-        let mut reader = resp.into_body().into_reader();
+        // Gelesen wird auf einem eigenen Thread: Steht die Verbindung, wirkt „Abbrechen“ trotzdem sofort.
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let address = url_.to_string();
+        std::thread::spawn(move || {
+            if let Err(e) = fetch(&address, &tx) {
+                let _ = tx.send(Err(e));
+            }
+        });
+        let mut expected: Option<u64> = None;
+        let mut total = size_hint.max(1);
         let mut file = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        let mut buf = vec![0u8; 1 << 16];
         let mut done: u64 = 0;
         let mut last = std::time::Instant::now();
+        let mut alive = last;
         loop {
             if cancel.load(Ordering::Relaxed) {
                 return Err("Abgebrochen".into());
             }
-            let n = reader.read(&mut buf).map_err(|e| format!("Download abgebrochen: {e}"))?;
-            if n == 0 {
-                break;
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(part) => match part? {
+                    Part::Size(size) => {
+                        expected = size;
+                        total = size.unwrap_or(size_hint).max(1);
+                    }
+                    Part::Data(data) => {
+                        file.write_all(&data).map_err(|e| e.to_string())?;
+                        done += data.len() as u64;
+                    }
+                    Part::End => break,
+                },
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) if alive.elapsed() < STALL => continue,
+                Err(_) => return Err("Download abgebrochen: keine Daten mehr vom Server".into()),
             }
-            file.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            done += n as u64;
+            alive = std::time::Instant::now();
             if last.elapsed() > Duration::from_millis(150) {
                 *progress.lock().unwrap() = Job::Running((done as f32 / total as f32).min(1.0));
                 ctx.request_repaint();
@@ -237,6 +281,7 @@ pub fn download(url_: &str, dest: PathBuf, size_hint: u64, progress: Shared<()>,
             }
         }
         file.sync_all().map_err(|e| e.to_string())?;
+        drop(file);
         if done < 10_000_000 || expected.is_some_and(|e| e != done) {
             return Err("Download unvollständig – bitte erneut versuchen".into());
         }
@@ -276,5 +321,55 @@ mod tests {
         assert_eq!(describe(401, r#"{"error":{"message":"bad key"}}"#), "API-Schlüssel ungültig oder fehlt (bad key)");
         assert_eq!(describe(500, ""), "Server-Fehler 500");
         assert_eq!(silent_wav().len(), 44 + 32_000);
+    }
+
+    /// Test-Server für einen Download: Kopf mit `len`, dann `sent` Bytes, dann `wait` lang nichts.
+    fn file_server(len: usize, sent: usize, wait: Duration) -> String {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m.bin", l.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let _ = s.read(&mut [0u8; 4096]);
+            let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {len}\r\n\r\n").as_bytes());
+            let _ = s.write_all(&vec![7u8; sent]);
+            std::thread::sleep(wait);
+        });
+        url
+    }
+
+    fn model_file(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("fluester-ui-dl-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir.join("ggml-test.bin")
+    }
+
+    #[test]
+    fn stalled_download_can_be_cancelled() {
+        let url = file_server(20_000_000, 100_000, Duration::from_secs(8));
+        let dest = model_file("steht");
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            c.store(true, Ordering::Relaxed);
+        });
+        let start = std::time::Instant::now();
+        let r = download(&url, dest.clone(), 20_000_000, Default::default(), cancel, egui::Context::default());
+        assert_eq!(r, Err("Abgebrochen".into()));
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+        assert!(!dest.exists() && !dest.with_extension("bin.download").exists());
+    }
+
+    #[test]
+    fn download_is_complete_or_not_there() {
+        let dest = model_file("ganz");
+        let url = file_server(10_500_000, 10_500_000, Duration::ZERO);
+        download(&url, dest.clone(), 1, Default::default(), Default::default(), egui::Context::default()).unwrap();
+        assert_eq!(std::fs::metadata(&dest).unwrap().len(), 10_500_000);
+        // Verbindung bricht mittendrin ab → keine halbe Datei
+        let half = model_file("halb");
+        let url = file_server(20_000_000, 11_000_000, Duration::ZERO);
+        assert!(download(&url, half.clone(), 1, Default::default(), Default::default(), egui::Context::default()).is_err());
+        assert!(!half.exists() && !half.with_extension("bin.download").exists());
     }
 }

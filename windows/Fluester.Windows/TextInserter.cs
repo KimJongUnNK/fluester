@@ -25,6 +25,12 @@ sealed record ForegroundInfo(IntPtr Window, IntPtr Focus, string ProcessName, st
 
     public bool IsSelf => ProcessName.Equals(Process.GetCurrentProcess().ProcessName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>Hier kommt eingefügter Text nicht an: Taskleiste oder Desktop (außer beim Umbenennen), und Admin-Fenster –
+    /// Eingaben normaler Programme dorthin verwirft Windows ohne Fehlermeldung.</summary>
+    public bool TakesNoText =>
+        (ClassName(Window) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW" && ClassName(Focus) != "Edit")
+        || (!Environment.IsPrivilegedProcess && IsElevated(Window));
+
     /// <summary>Lesbarer Name für Verlauf und Prompt („Outlook“, „WhatsApp“).</summary>
     public string DisplayName
     {
@@ -48,19 +54,35 @@ static class TextInserter
     static IntPtr lastWindow;
     static DateTime lastInsert;
 
+    // Nach dem Einfügen: Sicherung, die gleich zurückkommt, und woran der eigene Text zu erkennen ist
+    static System.Windows.Forms.Timer? restore;
+    static ClipboardBackup? pending;
+    static string pasted = "";
+    static uint pastedSeq;
+
     /// <summary>false = kein Ziel im Vordergrund; der Text liegt dann in der Zwischenablage.</summary>
     public static bool Insert(string text, Fluester.Core.InsertMethod method, bool smartSpacing, ForegroundInfo target, bool allowSelf = false)
     {
-        if (target.Window == IntPtr.Zero || (target.IsSelf && !allowSelf))
+        if (target.Window == IntPtr.Zero || (target.IsSelf && !allowSelf) || target.TakesNoText)
         {
             SetClipboardText(text);
             return false;
+        }
+        if (GetForegroundWindow() != target.Window)
+        {
+            SetForegroundWindow(target.Window);
+            for (int i = 0; i < 10 && GetForegroundWindow() != target.Window; i++) Thread.Sleep(20);
+            // Ziel inzwischen geschlossen oder Windows verweigert den Wechsel: nicht in das Fenster einfügen, das gerade vorn ist
+            if (GetForegroundWindow() != target.Window)
+            {
+                SetClipboardText(text);
+                return false;
+            }
         }
         // Gleiches Fenster, kurz nach dem letzten Diktat: Leerzeichen davor, damit Sätze nicht kleben
         if (smartSpacing && target.Window == lastWindow && (DateTime.UtcNow - lastInsert).TotalMinutes < 2
             && text.Length > 0 && !char.IsWhiteSpace(text[0]) && !".,;:!?)".Contains(text[0]))
             text = " " + text;
-        if (GetForegroundWindow() != target.Window) SetForegroundWindow(target.Window);
         ReleaseModifiers();
         if (method == Fluester.Core.InsertMethod.Type) TypeText(text); else Paste(text);
         lastWindow = target.Window;
@@ -72,13 +94,28 @@ static class TextInserter
     static void ReleaseModifiers()
     {
         var keys = new[] { VK_LCONTROL, VK_RCONTROL, VK_LSHIFT, VK_RSHIFT, VK_LMENU, VK_RMENU, VK_LWIN, VK_RWIN };
-        var ups = keys.Where(k => (GetAsyncKeyState(k) & 0x8000) != 0).Select(k => Key(k, true)).ToArray();
-        if (ups.Length > 0) Send(ups);
+        var held = keys.Where(k => (GetAsyncKeyState(k) & 0x8000) != 0).ToArray();
+        // Win/Alt allein losgelassen öffnet Startmenü bzw. Menüleiste – unbelegte Taste dazwischen
+        if (held.Any(k => k is VK_LMENU or VK_RMENU or VK_LWIN or VK_RWIN)) Send(Key(VK_MASK, false), Key(VK_MASK, true));
+        if (held.Length > 0) Send(held.Select(k => Key(k, true)).ToArray());
+    }
+
+    /// <summary>Steht noch der zuletzt eingefügte Text in der Zwischenablage (und nichts, was der Nutzer inzwischen kopiert hat)?</summary>
+    static bool StillOurs => GetClipboardSequenceNumber() == pastedSeq || TryGetClipboardText() == pasted;
+
+    /// <summary>Zwischenablage sichern. Liegt dort noch der eigene Text vom letzten Einfügen, gilt dessen Sicherung weiter –
+    /// sonst käme am Ende das Diktat zurück statt des ursprünglichen Inhalts.</summary>
+    static ClipboardBackup TakeBackup()
+    {
+        if (restore == null) return ClipboardBackup.Take();
+        restore.Dispose();
+        restore = null;
+        return StillOurs && pending != null ? pending : ClipboardBackup.Take();
     }
 
     static void Paste(string text)
     {
-        var backup = ClipboardBackup.Take();
+        var backup = TakeBackup();
         if (!SetClipboardText(text))
         {
             // Zwischenablage gerade von einer anderen App gesperrt: Strg+V würde den alten Inhalt einfügen
@@ -87,10 +124,19 @@ static class TextInserter
             TypeText(text);
             return;
         }
+        pending = backup;
+        pasted = text;
+        pastedSeq = GetClipboardSequenceNumber();
         Send(Key(VK_CONTROL, false), Key(VK_V, false), Key(VK_V, true), Key(VK_CONTROL, true));
         // Alte Zwischenablage zurück, wenn die App eingefügt hat
-        var restore = new System.Windows.Forms.Timer { Interval = 600 };
-        restore.Tick += (_, _) => { restore.Dispose(); backup.Restore(); };
+        restore = new System.Windows.Forms.Timer { Interval = 600 };
+        restore.Tick += (_, _) =>
+        {
+            restore?.Dispose();
+            restore = null;
+            if (StillOurs) pending?.Restore();
+            pending = null;
+        };
         restore.Start();
     }
 
@@ -121,7 +167,8 @@ static class TextInserter
     /// <summary>Markierten Text holen (Command Mode): Strg+C senden, warten bis sich die Zwischenablage ändert.</summary>
     public static string? CopySelection()
     {
-        var backup = ClipboardBackup.Take();
+        bool changed = restore != null;   // Rückgabe vom letzten Einfügen steht noch aus – dann hier erledigen
+        var backup = TakeBackup();
         uint seq = GetClipboardSequenceNumber();
         ReleaseModifiers();
         Send(Key(VK_CONTROL, false), Key(VK_C, false), Key(VK_C, true), Key(VK_CONTROL, true));
@@ -132,12 +179,14 @@ static class TextInserter
             System.Windows.Forms.Application.DoEvents();
             if (GetClipboardSequenceNumber() != seq)
             {
+                changed = true;
                 Thread.Sleep(30);
                 text = TryGetClipboardText();
                 break;
             }
         }
-        backup.Restore();
+        // Nichts markiert = nichts verändert: Finger weg, die Sicherung kennt nicht alle Formate (Excel, Grafikprogramme)
+        if (changed) backup.Restore();
         return string.IsNullOrWhiteSpace(text) ? null : text;
     }
 
@@ -163,6 +212,7 @@ static class TextInserter
 /// <summary>Sichert die gängigen Formate der Zwischenablage (Text, RTF, HTML, Bild, Dateien) und stellt sie wieder her.</summary>
 sealed class ClipboardBackup
 {
+    const string DropEffect = "Preferred DropEffect";
     readonly System.Windows.Forms.DataObject? data;
 
     ClipboardBackup(System.Windows.Forms.DataObject? d) => data = d;
@@ -182,6 +232,8 @@ sealed class ClipboardBackup
             if (src.GetDataPresent(System.Windows.Forms.DataFormats.FileDrop) && src.GetData(System.Windows.Forms.DataFormats.FileDrop) is string[] files)
             {
                 copy.SetData(System.Windows.Forms.DataFormats.FileDrop, files); any = true;
+                // „Ausschneiden“ im Explorer merken – sonst würde aus dem Verschieben ein Kopieren
+                if (src.GetDataPresent(DropEffect) && src.GetData(DropEffect) is MemoryStream effect) copy.SetData(DropEffect, effect);
             }
             if (System.Windows.Forms.Clipboard.ContainsImage() && System.Windows.Forms.Clipboard.GetImage() is { } img)
             {

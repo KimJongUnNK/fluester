@@ -10,8 +10,30 @@ use egui::{RichText, Ui};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
-/// Alle 2 s neu fragen, solange die Liste sichtbar ist.
-fn refresh(ui: &Ui, ctx: &mut Ctx) {
+/// Alle 2 s neu fragen, solange der Stand sichtbar ist. Liefert die letzte fertige Antwort.
+fn refresh(ui: &Ui, ctx: &mut Ctx) -> Job<Value> {
+    request(ui, ctx);
+    let state = ctx.ui.perms.lock().unwrap().clone();
+    if !matches!(state, Job::Running(_)) {
+        ctx.ui.perms_seen = state;
+    }
+    ctx.ui.perms_seen.clone()
+}
+
+/// Meldet die App, dass das Mikrofon gesperrt ist? Liefert ihren Hinweis, was zu tun ist.
+pub fn microphone_blocked(ui: &Ui, ctx: &mut Ctx) -> Option<String> {
+    match refresh(ui, ctx) {
+        Job::Done(v) if ctx.link.running() => blocked(&v, "microphone"),
+        _ => None,
+    }
+}
+
+fn blocked(answer: &Value, id: &str) -> Option<String> {
+    let item = answer.get("items")?.as_array()?.iter().find(|i| i.get("id").and_then(Value::as_str) == Some(id))?;
+    (item.get("ok").and_then(Value::as_bool) == Some(false)).then(|| item.get("help").and_then(Value::as_str).unwrap_or("").to_string())
+}
+
+fn request(ui: &Ui, ctx: &mut Ctx) {
     if !ctx.link.running() || ipc::busy(&ctx.ui.perms) {
         return;
     }
@@ -44,8 +66,7 @@ fn offline_items(os: Os) -> &'static [(&'static str, &'static str)] {
 /// Liste der Rechte mit Status und „Öffnen“. Gibt true zurück, wenn alles erteilt ist (oder unbekannt).
 pub fn list(ui: &mut Ui, ctx: &mut Ctx) -> bool {
     let p = ctx.palette;
-    refresh(ui, ctx);
-    let state = ctx.ui.perms.lock().unwrap().clone();
+    let state = refresh(ui, ctx);
     let items: Vec<Value> = match &state {
         Job::Done(v) => v.get("items").and_then(Value::as_array).cloned().unwrap_or_default(),
         _ => Vec::new(),
@@ -104,10 +125,27 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     let p = ctx.palette;
     widgets::header(ui, &p, "Berechtigungen", "Was Flüster vom System braucht. Aktualisiert sich von selbst.");
     let ok = list(ui, ctx);
-    if ctx.link.running() && ok && matches!(*ctx.ui.perms.lock().unwrap(), Job::Done(_)) {
+    if ctx.link.running() && ok && matches!(ctx.ui.perms_seen, Job::Done(_)) {
         widgets::note(ui, &p, "Alles erteilt – Flüster kann loslegen.");
     }
     if ctx.os == Os::Mac {
         widgets::note(ui, &p, "Nach einer Änderung in den Systemeinstellungen kann macOS einen Neustart von Flüster verlangen.");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocked_microphone_is_found_in_the_answer() {
+        let v = json!({ "ok": true, "items": [
+            { "id": "microphone", "name": "Mikrofon", "ok": false, "help": "Gesperrt: …", "canOpen": true },
+            { "id": "keyboard", "name": "Diktat-Taste", "ok": true, "help": "", "canOpen": false },
+        ] });
+        assert_eq!(blocked(&v, "microphone").as_deref(), Some("Gesperrt: …"));
+        assert_eq!(blocked(&v, "keyboard"), None);
+        assert_eq!(blocked(&v, "gibt-es-nicht"), None);
+        assert_eq!(blocked(&json!({ "ok": true }), "microphone"), None);
     }
 }
