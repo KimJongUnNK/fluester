@@ -153,9 +153,32 @@ public class UiProtocolTests
         Assert.Null(await UiProtocol.ReadLineAsync(new MemoryStream(), default));
         var huge = new MemoryStream(Encoding.UTF8.GetBytes(new string('a', UiProtocol.MaxRequestBytes + 10) + "\n"));
         Assert.Null(await UiProtocol.ReadLineAsync(huge, default));
+        // Alles abgeholt – sonst schreibt der Client noch, während der Server schon auf dessen Lesen wartet
+        Assert.Equal(huge.Length, huge.Position);
         // Umlaute über Puffergrenzen hinweg
         var text = new string('x', 4095) + "ä\n";
         Assert.Equal(text.TrimEnd('\n'), await UiProtocol.ReadLineAsync(new MemoryStream(Encoding.UTF8.GetBytes(text)), default));
+    }
+
+    [Fact]
+    public async Task HugeRequestOverARealPipeIsAnsweredInsteadOfHanging()
+    {
+        var name = "fluester-test-" + Guid.NewGuid().ToString("N")[..8];
+        await using var server = new System.IO.Pipes.NamedPipeServerStream(name, System.IO.Pipes.PipeDirection.InOut, 1, System.IO.Pipes.PipeTransmissionMode.Byte, System.IO.Pipes.PipeOptions.Asynchronous);
+        var serving = Task.Run(async () => { await server.WaitForConnectionAsync(); await UiProtocol.ServeAsync(server, new FakeHost()); server.Disconnect(); });
+        await using var client = new System.IO.Pipes.NamedPipeClientStream(".", name, System.IO.Pipes.PipeDirection.InOut, System.IO.Pipes.PipeOptions.Asynchronous);
+        await client.ConnectAsync(5000);
+        await client.WriteAsync(Encoding.UTF8.GetBytes("{\"cmd\":\"try-cleanup\",\"text\":\"" + new string('a', 300_000) + "\"}\n")).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+        var reply = await new StreamReader(client).ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains("zu lang", reply);
+        await serving.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public void TheAppWaitsLongerThanTheWorkTakes()
+    {
+        Assert.True(UiProtocol.Timeout("install-update") >= TimeSpan.FromMinutes(30), "75 MB mit langsamem Internet");
+        Assert.True(UiProtocol.Timeout("check-update") > TimeSpan.FromSeconds(10), "Anfrage an GitHub");
     }
 
     [Fact]

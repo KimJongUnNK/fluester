@@ -52,7 +52,11 @@ sealed record ForegroundInfo(IntPtr Window, IntPtr Focus, string ProcessName, st
 static class TextInserter
 {
     static IntPtr lastWindow;
-    static DateTime lastInsert;
+    static double lastInsert = double.NegativeInfinity;
+    static bool lastEndedWithSpace;
+
+    /// <summary>Bildschirm gesperrt: Dort kommt nichts an, der Text bleibt in der Zwischenablage.</summary>
+    public static bool SessionLocked { get; set; }
 
     // Nach dem Einfügen: Sicherung, die gleich zurückkommt, und woran der eigene Text zu erkennen ist
     static System.Windows.Forms.Timer? restore;
@@ -63,31 +67,44 @@ static class TextInserter
     /// <summary>false = kein Ziel im Vordergrund; der Text liegt dann in der Zwischenablage.</summary>
     public static bool Insert(string text, Fluester.Core.InsertMethod method, bool smartSpacing, ForegroundInfo target, bool allowSelf = false)
     {
-        if (target.Window == IntPtr.Zero || (target.IsSelf && !allowSelf) || target.TakesNoText)
+        // Ziel inzwischen geschlossen oder Windows verweigert den Wechsel: nicht in das Fenster einfügen, das gerade vorn ist
+        if (SessionLocked || target.Window == IntPtr.Zero || (target.IsSelf && !allowSelf) || target.TakesNoText || !BringToFront(target.Window))
         {
-            SetClipboardText(text);
+            LeaveInClipboard(text);
             return false;
         }
-        if (GetForegroundWindow() != target.Window)
-        {
-            SetForegroundWindow(target.Window);
-            for (int i = 0; i < 10 && GetForegroundWindow() != target.Window; i++) Thread.Sleep(20);
-            // Ziel inzwischen geschlossen oder Windows verweigert den Wechsel: nicht in das Fenster einfügen, das gerade vorn ist
-            if (GetForegroundWindow() != target.Window)
-            {
-                SetClipboardText(text);
-                return false;
-            }
-        }
         // Gleiches Fenster, kurz nach dem letzten Diktat: Leerzeichen davor, damit Sätze nicht kleben
-        if (smartSpacing && target.Window == lastWindow && (DateTime.UtcNow - lastInsert).TotalMinutes < 2
+        if (smartSpacing && target.Window == lastWindow && Now - lastInsert < 120 && !lastEndedWithSpace && !TypedSeparatorSince(lastInsert)
             && text.Length > 0 && !char.IsWhiteSpace(text[0]) && !".,;:!?)".Contains(text[0]))
             text = " " + text;
         ReleaseModifiers();
         if (method == Fluester.Core.InsertMethod.Type) TypeText(text); else Paste(text);
         lastWindow = target.Window;
-        lastInsert = DateTime.UtcNow;
+        lastInsert = Now;
+        lastEndedWithSpace = text.Length > 0 && char.IsWhiteSpace(text[^1]);
         return true;
+    }
+
+    static double Now => KeyboardHook.Clock.Elapsed.TotalSeconds;
+
+    /// <summary>Zuletzt von Hand Enter, Tab oder Leertaste gedrückt (Nachricht abgeschickt, neue Zeile): kein Leerzeichen davor.</summary>
+    static bool TypedSeparatorSince(double t) => KeyboardHook.LastTypedAt > t && KeyboardHook.LastTypedKey is VK_RETURN or 0x09 or 0x20;
+
+    static bool BringToFront(IntPtr window)
+    {
+        if (GetForegroundWindow() == window) return true;
+        SetForegroundWindow(window);
+        for (int i = 0; i < 10 && GetForegroundWindow() != window; i++) Thread.Sleep(20);
+        return GetForegroundWindow() == window;
+    }
+
+    /// <summary>Kein Ziel: Der Text bleibt liegen. Eine noch ausstehende Rückgabe vom letzten Einfügen darf ihn nicht überschreiben.</summary>
+    static void LeaveInClipboard(string text)
+    {
+        restore?.Dispose();
+        restore = null;
+        pending = null;
+        SetClipboardText(text);
     }
 
     /// <summary>Gedrückte Strg/Umschalt/Alt/Win lösen, sonst wird aus Strg+V z. B. Strg+Umschalt+V.</summary>
@@ -113,10 +130,13 @@ static class TextInserter
         return StillOurs && pending != null ? pending : ClipboardBackup.Take();
     }
 
+    /// <summary>Zeilenumbrüche wie unter Windows üblich – klassische Textfelder zeigen ein einzelnes \n nicht an.</summary>
+    static string WindowsLines(string text) => text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+
     static void Paste(string text)
     {
         var backup = TakeBackup();
-        if (!SetClipboardText(text))
+        if (!SetClipboardText(text, temporary: true))
         {
             // Zwischenablage gerade von einer anderen App gesperrt: Strg+V würde den alten Inhalt einfügen
             // (womöglich ein kopiertes Passwort) – stattdessen tippen
@@ -125,7 +145,7 @@ static class TextInserter
             return;
         }
         pending = backup;
-        pasted = text;
+        pasted = WindowsLines(text);
         pastedSeq = GetClipboardSequenceNumber();
         Send(Key(VK_CONTROL, false), Key(VK_V, false), Key(VK_V, true), Key(VK_CONTROL, true));
         // Alte Zwischenablage zurück, wenn die App eingefügt hat
@@ -165,8 +185,9 @@ static class TextInserter
     }
 
     /// <summary>Markierten Text holen (Command Mode): Strg+C senden, warten bis sich die Zwischenablage ändert.</summary>
-    public static string? CopySelection()
+    public static string? CopySelection(ForegroundInfo target)
     {
+        if (SessionLocked || target.Window == IntPtr.Zero || target.IsSelf || target.TakesNoText || !BringToFront(target.Window)) return null;
         bool changed = restore != null;   // Rückgabe vom letzten Einfügen steht noch aus – dann hier erledigen
         var backup = TakeBackup();
         uint seq = GetClipboardSequenceNumber();
@@ -191,12 +212,18 @@ static class TextInserter
     }
 
     /// <summary>false, wenn die Zwischenablage auch nach mehreren Versuchen gesperrt war.</summary>
-    public static bool SetClipboardText(string text)
+    /// <param name="temporary">Nur zum Einfügen, gleich kommt der alte Inhalt zurück: nicht in den Zwischenablage-Verlauf (Win+V)
+    /// und nicht auf andere Geräte.</param>
+    public static bool SetClipboardText(string text, bool temporary = false)
     {
-        for (int i = 0; i < 8; i++)
+        if (text.Length == 0) return true;
+        var data = new System.Windows.Forms.DataObject();
+        data.SetText(WindowsLines(text), System.Windows.Forms.TextDataFormat.UnicodeText);
+        if (temporary) foreach (var f in ClipboardBackup.NoHistory) data.SetData(f, new MemoryStream(new byte[4]));
+        for (int i = 0; i < 20; i++)
         {
-            try { System.Windows.Forms.Clipboard.SetText(text); return true; }
-            catch (System.Runtime.InteropServices.ExternalException) { Thread.Sleep(40); }
+            try { System.Windows.Forms.Clipboard.SetDataObject(data, true, 0, 0); return true; }
+            catch (System.Runtime.InteropServices.ExternalException) { Thread.Sleep(50); }
         }
         Fluester.Engine.Log.Write("Zwischenablage gesperrt – Text konnte nicht abgelegt werden");
         return false;
@@ -213,6 +240,11 @@ static class TextInserter
 sealed class ClipboardBackup
 {
     const string DropEffect = "Preferred DropEffect";
+    /// <summary>Wert 0 = nicht in den Zwischenablage-Verlauf bzw. nicht in die Cloud.</summary>
+    public static readonly string[] NoHistory = { "CanIncludeInClipboardHistory", "CanUploadToCloudClipboard" };
+    /// <summary>Damit kennzeichnen Passwort-Manager vertrauliche Inhalte – beim Zurücklegen erhalten, sonst landet das Passwort
+    /// doch im Verlauf.</summary>
+    static readonly string[] Markers = [.. NoHistory, "ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"];
     readonly System.Windows.Forms.DataObject? data;
 
     ClipboardBackup(System.Windows.Forms.DataObject? d) => data = d;
@@ -239,6 +271,9 @@ sealed class ClipboardBackup
             {
                 copy.SetImage(img); any = true;
             }
+            if (any)
+                foreach (var f in Markers)
+                    if (src.GetDataPresent(f)) copy.SetData(f, src.GetData(f) is MemoryStream m && m.Length > 0 ? m : new MemoryStream(new byte[4]));
             return new ClipboardBackup(any ? copy : null);
         }
         catch

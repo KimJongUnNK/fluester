@@ -66,6 +66,16 @@ sealed class FlowBar : System.Windows.Forms.Form
     {
         switch (m.Msg)
         {
+            // Nicht an WinForms weiterreichen: Das fängt sonst die Maus ein und gibt sie erst beim Loslassen frei, das hier endet
+            case WM_LBUTTONDOWN:
+            case WM_LBUTTONDBLCLK:
+                return;
+            case WM_DISPLAYCHANGE:
+            case WM_SETTINGCHANGE:
+                // Auflösung, Bildschirm oder Taskleiste geändert: Im Ruhezustand zeichnet sonst nichts neu
+                base.WndProc(ref m);
+                if (phase != BarPhase.Hidden) BeginInvoke(() => { if (phase != BarPhase.Hidden) Render(); });
+                return;
             case WM_MOUSEACTIVATE:
                 // Klick darf den Fokus nicht aus der App nehmen, in die gleich eingefügt wird
                 m.Result = (IntPtr)MA_NOACTIVATE;
@@ -86,6 +96,18 @@ sealed class FlowBar : System.Windows.Forms.Form
             }
         }
         base.WndProc(ref m);
+    }
+
+    /// <summary>Jemand schließt das (unsichtbare) Fenster, z. B. „taskkill“: Flüster ordentlich beenden. Ohne Leiste schlüge sonst
+    /// jedes weitere Diktat fehl.</summary>
+    protected override void OnFormClosing(System.Windows.Forms.FormClosingEventArgs e)
+    {
+        if (e.CloseReason is not (System.Windows.Forms.CloseReason.WindowsShutDown or System.Windows.Forms.CloseReason.ApplicationExitCall))
+        {
+            e.Cancel = true;
+            BeginInvoke(() => TrayApp.Instance?.Quit("Fenster von außen geschlossen"));
+        }
+        base.OnFormClosing(e);
     }
 
     /// <summary>Mausposition relativ zum Glas (das Fenster hat rundherum einen Schattenrand).</summary>

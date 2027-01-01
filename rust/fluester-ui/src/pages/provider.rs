@@ -67,6 +67,13 @@ fn store_key(st: &mut EditorState, other: &mut EditorState, secrets: &Secrets) -
     }
 }
 
+/// Eingetippte Schlüssel beider Editoren sichern (Seite gewechselt, Fenster zu).
+pub fn save_keys(ctx: &mut Ctx) {
+    let (speech, chat) = (&mut ctx.ui.speech_editor, &mut ctx.ui.chat_editor);
+    store_key(speech, chat, &ctx.secrets);
+    store_key(chat, speech, &ctx.secrets);
+}
+
 /// Feldnamen im JSON: Swift `providerID`/`baseURL`, C# `providerId`/`baseUrl`.
 fn names(os: Os) -> (&'static str, &'static str) {
     if os == Os::Mac { ("providerID", "baseURL") } else { ("providerId", "baseUrl") }
@@ -81,22 +88,27 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
     if pid.is_empty() {
         pid = "groq".into();
     }
-    let preset = providers::by_id(&pid);
     let mut url = get(&cfg, url_k);
     let mut model = get(&cfg, "model");
     let mut changed = false;
     let (url_id, model_id) = (egui::Id::unique((obj_key, "adresse")), egui::Id::unique((obj_key, "modell")));
     // Leer: Vorlage des Anbieters nehmen – aber nicht, während man das Feld gerade leert, um etwas anderes einzutippen.
     // Fehlt das Feld in der Datei, nimmt die App dieselben Standardwerte; steht es leer drin, muss die Vorlage hinein.
-    if preset.id != "custom" {
-        let default_model = if transcription { preset.transcription_model } else { preset.chat_model };
-        for (key, id, value, default) in [(url_k, url_id, &mut url, preset.base_url), ("model", model_id, &mut model, default_model)] {
-            if value.is_empty() && !ui.memory(|m| m.has_focus(id)) {
-                *value = default.to_string();
-                changed |= cfg.contains_key(key);
+    let fill = |ui: &Ui, cfg: &Map<String, Value>, pid: &str, url: &mut String, model: &mut String| {
+        let preset = providers::by_id(pid);
+        let mut changed = false;
+        if preset.id != "custom" {
+            let default_model = if transcription { preset.transcription_model } else { preset.chat_model };
+            for (key, id, value, default) in [(url_k, url_id, url, preset.base_url), ("model", model_id, model, default_model)] {
+                if value.trim().is_empty() && !ui.memory(|m| m.has_focus(id)) {
+                    *value = default.to_string();
+                    changed |= cfg.contains_key(key);
+                }
             }
         }
-    }
+        changed
+    };
+    changed |= fill(ui, &cfg, &pid, &mut url, &mut model);
 
     let (st, other) = if transcription { (&mut ctx.ui.speech_editor, &mut ctx.ui.chat_editor) } else { (&mut ctx.ui.chat_editor, &mut ctx.ui.speech_editor) };
     st.load_key(&ctx.secrets, &pid);
@@ -191,6 +203,8 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx, obj_key: &str, transcription: bool) {
         ui.add_space(6.0);
     });
 
+    // Noch einmal: Das Feld kann eben erst den Fokus verloren haben – und gleich ist vielleicht eine andere Seite dran
+    changed |= fill(ui, &cfg, &pid, &mut url, &mut model);
     if changed {
         cfg.insert(pid_k.into(), Value::String(pid));
         cfg.insert(url_k.into(), Value::String(url.trim().to_string()));

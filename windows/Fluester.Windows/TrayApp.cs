@@ -3,6 +3,7 @@ using System.Windows.Forms;
 using Fluester.Core;
 using Fluester.Engine;
 using Fluester.Windows.Ui;
+using Microsoft.Win32;
 
 namespace Fluester.Windows;
 
@@ -27,10 +28,14 @@ sealed class TrayApp : ApplicationContext
     readonly SettingsFileWatcher settingsWatcher;
     readonly UiPipeServer uiChannel;
     bool lastLaunchAtLogin;
+    readonly Action? exiting;
 
-    public TrayApp(bool background)
+    /// <param name="updateFailed">Das Update-Skript hat diese (alte) Version wieder gestartet.</param>
+    /// <param name="exiting">Aufnahme und Tastatur sind beendet – ab jetzt darf Flüster neu starten.</param>
+    public TrayApp(bool background, bool updateFailed = false, Action? exiting = null)
     {
         Instance = this;
+        this.exiting = exiting;
         controller = new DictationController(store, history, secrets);
         idleIcon = new Icon(AppIcon, SystemInformation.SmallIconSize);
         recordingIcon = Badge(idleIcon, Color.FromArgb(255, 59, 48));
@@ -51,16 +56,43 @@ sealed class TrayApp : ApplicationContext
         settingsWatcher = new SettingsFileWatcher(store, a => ui.Post(_ => a(), null), () => controller.Prewarm());
         lastLaunchAtLogin = store.Current.LaunchAtLogin;
         store.Changed += SyncAutostart;
-        try { Autostart.Repair(); }
+        try { Autostart.Repair(wanted: store.Current is { OnboardingDone: true, LaunchAtLogin: true }); }
         catch (Exception e) { Log.Write("Autostart: " + e.Message); }
         uiChannel = new UiPipeServer(new WinUiHost(store, secrets, controller, ui));
         uiChannel.Start();
+        SystemEvents.SessionSwitch += SessionSwitched;
+        SystemEvents.PowerModeChanged += PowerChanged;
+        SystemEvents.SessionEnding += SessionEnding;
 
         var s = store.Current;
         if (!s.OnboardingDone) ShowOnboarding();
         // Von Hand gestartet (Startmenü, Doppelklick) → Fenster wie eine App; Autostart bleibt still im Infobereich
         else if (!background) ShowSettings(SettingsPage.General);
+        if (updateFailed)
+            tray.ShowBalloonTip(8000, "Update nicht geklappt", "Flüster läuft in der bisherigen Version weiter. Bitte später noch einmal versuchen.", ToolTipIcon.Warning);
     }
+
+    /// <summary>Gesperrt (Win+L) oder anderes Konto: Aufnahme beenden – das Loslassen der Taste kommt dort nie an.</summary>
+    void SessionSwitched(object? sender, SessionSwitchEventArgs e) => ui.Post(_ =>
+    {
+        switch (e.Reason)
+        {
+            case SessionSwitchReason.SessionLock or SessionSwitchReason.ConsoleDisconnect or SessionSwitchReason.RemoteDisconnect:
+                TextInserter.SessionLocked = true;
+                controller.Interrupt();
+                break;
+            case SessionSwitchReason.SessionUnlock or SessionSwitchReason.ConsoleConnect or SessionSwitchReason.RemoteConnect:
+                TextInserter.SessionLocked = false;
+                break;
+        }
+    }, null);
+
+    void PowerChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == PowerModes.Suspend) ui.Post(_ => controller.Interrupt(), null);
+    }
+
+    void SessionEnding(object? sender, SessionEndingEventArgs e) => Log.Write("Windows meldet ab oder fährt herunter");
 
     bool closedHintShown;
 
@@ -154,7 +186,7 @@ sealed class TrayApp : ApplicationContext
         foreach (var h in history.Items.Take(12))
         {
             var text = h.Text;
-            hist.DropDownItems.Add(new ToolStripMenuItem(Shorten(text.Replace("\n", " "), 60), null, (_, _) => TextInserter.SetClipboardText(text))
+            hist.DropDownItems.Add(new ToolStripMenuItem(Plain(Shorten(text.Replace("\n", " "), 60)), null, (_, _) => TextInserter.SetClipboardText(text))
             {
                 ToolTipText = "Klicken zum Kopieren · " + (h.AppName.Length > 0 ? h.AppName + " · " : "") + h.Date.ToString("g"),
             });
@@ -177,11 +209,14 @@ sealed class TrayApp : ApplicationContext
         menu.Items.Add("Einstellungen …", null, (_, _) => ShowSettings(SettingsPage.General));
         menu.Items.Add("Einrichtung …", null, (_, _) => ShowOnboarding());
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("Flüster beenden", null, (_, _) => ExitThread());
+        menu.Items.Add("Flüster beenden", null, (_, _) => Quit("Menü"));
         Theme.StyleMenu(menu);
     }
 
-    static ToolStripLabel Header(string text, Color color, string? tooltip = null) => new(text)
+    /// <summary>„&amp;“ ist in Menüs das Zeichen für Tastenkürzel und verschwände („Müller &amp; Söhne“).</summary>
+    static string Plain(string s) => s.Replace("&", "&&");
+
+    static ToolStripLabel Header(string text, Color color, string? tooltip = null) => new(Plain(text))
     {
         ForeColor = color,
         Font = Theme.Small,
@@ -193,8 +228,10 @@ sealed class TrayApp : ApplicationContext
 
     public void ShowSettings(SettingsPage page)
     {
-        // Neue Oberfläche (fluester-ui.exe); fehlt sie, das eingebaute Fenster
-        if (UiLauncher.Open(page.ToString().ToLowerInvariant(), onboarding: false, () => ui.Post(_ => ClosedHint(), null))) return;
+        // Mitten in der Einrichtung: dort weitermachen, statt sie samt laufendem Modell-Download zu schließen
+        if (!store.Current.OnboardingDone && UiLauncher.OnboardingOpen) { ShowOnboarding(); return; }
+        // Neue Oberfläche (fluester-ui.exe); fehlt sie oder startet sie nicht, das eingebaute Fenster
+        if (UiLauncher.Open(page.ToString().ToLowerInvariant(), onboarding: false, () => ui.Post(_ => ClosedHint(), null), () => ui.Post(_ => ShowSettings(page), null))) return;
         if (settingsForm == null || settingsForm.IsDisposed)
         {
             settingsForm = new SettingsForm(store, history, secrets, controller);
@@ -212,7 +249,7 @@ sealed class TrayApp : ApplicationContext
 
     public void ShowOnboarding()
     {
-        if (UiLauncher.Open(null, onboarding: true)) return;
+        if (UiLauncher.Open(null, onboarding: true, failed: () => ui.Post(_ => ShowOnboarding(), null))) return;
         if (onboardingForm == null || onboardingForm.IsDisposed)
         {
             onboardingForm = new OnboardingForm(store, secrets, () => controller.Prewarm());
@@ -222,15 +259,31 @@ sealed class TrayApp : ApplicationContext
         onboardingForm.Activate();
     }
 
+    bool quitting;
+
+    /// <summary>Flüster beenden; der Grund steht im Protokoll – fehlt er dort, wurde das Programm abgeschossen.</summary>
+    public void Quit(string reason)
+    {
+        if (quitting) return;
+        quitting = true;
+        Log.Write($"Beendet ({reason})");
+        ExitThread();
+    }
+
     protected override void ExitThreadCore()
     {
+        SystemEvents.SessionSwitch -= SessionSwitched;
+        SystemEvents.PowerModeChanged -= PowerChanged;
+        SystemEvents.SessionEnding -= SessionEnding;
         uiChannel.Dispose();
         settingsWatcher.Dispose();
         UiLauncher.Close();
         tray.Visible = false;
         tray.Dispose();
         controller.Dispose();
-        WhisperLocalEngine.Unload();
+        exiting?.Invoke();
+        // Lädt das Modell gerade, dauert das einige Sekunden – ein Neustart muss darauf nicht warten
+        WhisperLocalEngine.Unload(TimeSpan.FromSeconds(25));
         base.ExitThreadCore();
     }
 }

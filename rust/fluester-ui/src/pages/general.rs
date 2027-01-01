@@ -204,7 +204,7 @@ pub fn hotkey_picker(ui: &mut Ui, ctx: &mut Ctx) {
     widgets::choice_row_pairs(ui, &p, store, "hotkey", &options, "Taste", help);
     divider(ui, &p);
     let running = ctx.link.running();
-    row(ui, &p, "Eigene Taste", "Beliebige Taste festlegen, z. B. F13 oder eine Maustaste der Tastatur.", |ui| {
+    row(ui, &p, "Eigene Taste", "Eine Taste, die nichts schreibt, z. B. F13, Pause oder Einfg.", |ui| {
         let busy = ipc::busy(&ctx.ui.capture);
         if busy {
             ui.label(RichText::new("Jetzt die Taste drücken …").color(theme::ACCENT_SOFT));

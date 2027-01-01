@@ -43,7 +43,7 @@ sealed class DictationController : IDisposable
     {
         // Zeitpunkte aus dem Hook: Halten/Doppeltipp stimmen auch, wenn der UI-Thread kurz beschäftigt war
         hook.Pressed += (cmd, at) => Handle(gestures.Press(at, cmd && store.Current.CommandModeEnabled));
-        hook.Released += at => Handle(gestures.Release(at));
+        hook.Released += Released;
         hook.CommandModifier += UpgradeToCommand;
         hook.OtherKey += () => gestures.OtherKeyPressed();
         hook.EscapePressed += () => Cancel(explicitly: true);
@@ -54,6 +54,12 @@ sealed class DictationController : IDisposable
         Bar.CancelClicked += () => Cancel(explicitly: true);
         tick.Tick += (_, _) =>
         {
+            if (hook.ReleaseIfLost())
+            {
+                Log.Write("Loslassen der Taste nicht angekommen – hole es nach");
+                if (gestures.IsShortcut) Cancel(explicitly: false); else Released(Now);
+            }
+            StartQueued();
             var a = gestures.Tick(Now);
             if (a.Kind != HotkeyGestures.Kind.None) Handle(a);
             // Sicherheitsnetz: Aufnahmen über 15 Minuten beenden
@@ -156,24 +162,44 @@ sealed class DictationController : IDisposable
         return t;
     }
 
+    /// <summary>Die Taste wurde gedrückt, während das vorige Diktat noch geschrieben wird: null = nein, sonst Command Mode?</summary>
+    bool? queued;
+
+    void Released(double at)
+    {
+        // Losgelassen, bevor das vorige Diktat fertig war: nichts aufgenommen, also auch nichts zu beenden
+        if (queued != null)
+        {
+            queued = null;
+            gestures.Reset();
+            return;
+        }
+        Handle(gestures.Release(at));
+    }
+
+    /// <summary>Vorgemerktes Diktat starten, sobald das vorige fertig ist und die Taste immer noch gehalten wird.</summary>
+    void StartQueued()
+    {
+        if (queued is not { } command || State == DictationState.Processing) return;
+        queued = null;
+        if (State == DictationState.Idle && gestures.State == HotkeyGestures.GestureState.Holding && !gestures.IsShortcut)
+            BeginRecording(command);
+        else if (State == DictationState.Idle) gestures.Reset();
+    }
+
     void BeginRecording(bool command, ForegroundInfo? fixedTarget = null)
     {
-        if (State == DictationState.Processing) { gestures.Reset(); return; }
+        // Noch beim Schreiben: nicht verwerfen, sondern gleich danach loslegen, wenn die Taste dann noch unten ist
+        if (State == DictationState.Processing) { queued = command; return; }
         if (State == DictationState.Recording) return;
+        // Auf dem Sperrbildschirm kommt keine Taste an – also ist spätestens jetzt entsperrt
+        TextInserter.SessionLocked = false;
         target = fixedTarget ?? ForegroundInfo.Current();
         isCommand = command;
         selection = null;
         opening = null;
         int id = ++recordingId;
         State = DictationState.Recording;
-        if (command)
-        {
-            // Dabei laufen Nachrichten weiter: Wurde die Taste schon losgelassen oder Esc gedrückt, nicht mehr aufnehmen –
-            // das Loslassen kommt kein zweites Mal
-            var copied = TextInserter.CopySelection();
-            if (id != recordingId) return;
-            selection = copied;
-        }
         var s = store.Current;
         // Sofort Rückmeldung – das Mikrofon öffnet parallel
         Sounds.Start();
@@ -206,15 +232,12 @@ sealed class DictationController : IDisposable
             store.Update(x => { x.MicrophoneId = mic.Id; x.MicrophoneName = mic.Name; });
     }
 
-    /// <summary>Umschalt kurz nach dem Start → Command Mode.</summary>
+    /// <summary>Umschalt kurz nach dem Start → Command Mode. Die Markierung holt erst <see cref="FinishRecording"/>: Dafür müssten hier die
+    /// gehaltenen Tasten gelöst werden, und aus Win+Umschalt+S oder Strg+Umschalt+T würde ein getipptes „s“ bzw. „t“.</summary>
     void UpgradeToCommand()
     {
         if (State != DictationState.Recording || isCommand || !store.Current.CommandModeEnabled || recorder.Elapsed > 1.5) return;
         isCommand = true;
-        int id = recordingId;
-        selection = TextInserter.CopySelection();
-        // Währenddessen losgelassen oder abgebrochen (z. B. Strg+Umschalt+T): Leiste nicht wieder auf „hört zu“ stellen
-        if (id != recordingId) return;
         Bar.Listening(gestures.State == HotkeyGestures.GestureState.HandsFree, true);
     }
 
@@ -248,9 +271,15 @@ sealed class DictationController : IDisposable
                 : "Mikrofon gesperrt – Windows-Einstellungen › Datenschutz › Mikrofon");
             return;
         }
-        State = DictationState.Processing;
         Bar.Processing(isCommand);
         StateChanged?.Invoke();
+        if (isCommand)
+        {
+            var copied = TextInserter.CopySelection(target);
+            // Dabei laufen Nachrichten weiter: Esc kann gekommen sein
+            if (id != recordingId) return;
+            selection = copied;
+        }
         var s = store.Current;
         var app = new TargetApp(target.DisplayName, target.ProcessName, target.Title);
         bool cmd = isCommand;
@@ -282,7 +311,7 @@ sealed class DictationController : IDisposable
             else Bar.Done("In der Zwischenablage – Strg+V", 2.2);
             StateChanged?.Invoke();
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Abgebrochen (Esc)
         }
@@ -307,6 +336,7 @@ sealed class DictationController : IDisposable
     public void Cancel(bool explicitly)
     {
         recordingId++;
+        queued = null;
         if (State == DictationState.Recording) Audio(() => recorder.Stop());
         work?.Cancel();
         gestures.Reset();
@@ -353,6 +383,18 @@ sealed class DictationController : IDisposable
         var s = store.Current;
         if (!TextInserter.Insert(last.Text, s.InsertMethod, false, MenuTarget()) && State == DictationState.Idle)
             Bar.Done("In der Zwischenablage – Strg+V", 2.2);
+    }
+
+    /// <summary>Bildschirm gesperrt oder PC geht schlafen: nicht unbemerkt weiter aufnehmen. Ein Kürzel wie Win+L verwirft die
+    /// gerade begonnene Aufnahme, ein echtes Diktat wird fertig geschrieben (Zwischenablage und Verlauf).</summary>
+    public void Interrupt()
+    {
+        hook.Reset();
+        queued = null;
+        if (State != DictationState.Recording) { gestures.Reset(); return; }
+        bool shortcut = gestures.IsShortcut;
+        gestures.Reset();
+        if (shortcut) Cancel(explicitly: false); else FinishRecording();
     }
 
     public void RestartHook()

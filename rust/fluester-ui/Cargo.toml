@@ -28,4 +28,6 @@ lto = "thin"
 strip = true
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_Graphics_Dwm"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Cryptography", "Win32_Foundation", "Win32_System_Memory", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+# Zertifikate wie die App über Windows prüfen – Virenscanner und Firmennetze bringen dort eigene mit
+ureq = { version = "3", features = ["platform-verifier"] }

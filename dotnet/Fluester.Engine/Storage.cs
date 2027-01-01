@@ -4,13 +4,16 @@ using Fluester.Core;
 namespace Fluester.Engine;
 
 /// <summary>Wo Flüster seine Dateien ablegt.
-/// Windows: %APPDATA%\Fluester (Einstellungen, Verlauf) und %LOCALAPPDATA%\Fluester\models.
+/// Windows: %APPDATA%\Fluester (Einstellungen, Schlüssel) und %LOCALAPPDATA%\Fluester (Verlauf, Modelle, Protokoll).
 /// Linux: ~/.config/fluester und ~/.local/share/fluester/models (XDG). FLUESTER_HOME überschreibt beides (Tests).</summary>
 public static class Paths
 {
     static string Ensure(string dir) { Directory.CreateDirectory(dir); return dir; }
 
     static string? Override => Environment.GetEnvironmentVariable("FLUESTER_HOME") is { Length: > 0 } h ? h : null;
+
+    /// <summary>Eigener Datenordner (Tests): dann auch sonst nichts am echten Konto verändern, z. B. den Autostart.</summary>
+    public static bool Isolated => Override != null;
 
     public static string Config => Ensure(Override ?? (OperatingSystem.IsWindows()
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Fluester")
@@ -51,6 +54,24 @@ public static class Broken
     }
 }
 
+/// <summary>Lesen und Schreiben mit Geduld: Virenscanner, Sicherung und Cloud-Abgleich sperren Dateien oft für einen Augenblick.</summary>
+static class Files
+{
+    public static bool IsLocked(Exception e) => e is IOException and not (FileNotFoundException or DirectoryNotFoundException) or UnauthorizedAccessException;
+
+    public static T Patiently<T>(Func<T> action, int attempts = 10)
+    {
+        for (int i = 1; ; i++)
+        {
+            try { return action(); }
+            catch (Exception e) when (i < attempts && IsLocked(e)) { Thread.Sleep(50); }
+        }
+    }
+
+    /// <summary>Fertig geschriebene Temp-Datei an ihren Platz schieben – der Leser sieht nie eine halbe Datei.</summary>
+    public static void Replace(string tmp, string file) => Patiently(() => { File.Move(tmp, file, overwrite: true); return true; });
+}
+
 /// <summary>Einfaches Protokoll (für Fehlersuche, max. ~1 MB).</summary>
 public static class Log
 {
@@ -83,21 +104,23 @@ public sealed class SettingsStore
     public SettingsStore(string? file = null)
     {
         this.file = file ?? Paths.SettingsFile;
-        current = Load(this.file);
-        try { lastText = File.Exists(this.file) ? File.ReadAllText(this.file) : null; } catch { lastText = null; }
+        current = new Settings();
+        if (!File.Exists(this.file)) return;
+        try { lastText = Files.Patiently(() => File.ReadAllText(this.file), 20); }
+        catch (Exception e)
+        {
+            // Gesperrt: vorerst Standardwerte, aber nie darüber schreiben – der Beobachter liest sie nach, sobald es geht
+            unread = true;
+            Log.Write("Einstellungen gerade gesperrt – werden später gelesen: " + e.Message);
+            return;
+        }
+        // Kaputt: Standardwerte, die alte Datei wird vorher gesichert
+        if (!Settings.TryFromJson(lastText, out current)) Broken.Keep(this.file, "kein gültiges JSON");
     }
 
-    /// <summary>Datei lesen. Kaputt oder nicht lesbar: Standardwerte, die alte Datei wird vorher gesichert.</summary>
-    static Settings Load(string file)
-    {
-        if (!File.Exists(file)) return new Settings();
-        string json;
-        try { json = File.ReadAllText(file); }
-        catch (Exception e) { Broken.Keep(file, e.Message); return new Settings(); }
-        if (Settings.TryFromJson(json, out var s)) return s;
-        Broken.Keep(file, "kein gültiges JSON");
-        return s;
-    }
+    /// <summary>Die Datei gibt es, sie war aber noch nie lesbar: <see cref="current"/> sind nur Standardwerte.</summary>
+    bool unread;
+    public bool Unread { get { lock (gate) return unread; } }
 
     /// <summary>Datei neu einlesen (z. B. nach Bearbeitung von Hand). Ist sie gerade kaputt (halb gespeichert, Tippfehler),
     /// bleibt es bei den aktuellen Einstellungen statt bei Standardwerten.</summary>
@@ -110,11 +133,12 @@ public sealed class SettingsStore
             else
             {
                 string json;
-                try { json = File.ReadAllText(file); }
+                try { json = Files.Patiently(() => File.ReadAllText(file)); }
                 catch (Exception e) { Log.Write("Einstellungen neu lesen: " + e.Message); return; }
                 if (!Settings.TryFromJson(json, out var s)) { Log.Write("Einstellungen neu lesen: kein gültiges JSON – behalte die bisherigen"); return; }
                 current = s;
                 lastText = json;
+                unread = false;
             }
             snapshot = current.Clone();
         }
@@ -123,11 +147,20 @@ public sealed class SettingsStore
 
     /// <summary>Nur neu einlesen, wenn sich der Inhalt der Datei geändert hat (eigene Schreibvorgänge und doppelte
     /// Benachrichtigungen des Dateisystems lösen so nichts aus). true = übernommen.</summary>
-    public bool ReloadIfChanged()
+    public bool ReloadIfChanged() => ReloadIfChanged(out _);
+
+    /// <param name="locked">Datei gerade gesperrt – später noch einmal versuchen.</param>
+    public bool ReloadIfChanged(out bool locked)
     {
         string? text;
+        locked = false;
         try { text = File.Exists(file) ? File.ReadAllText(file) : null; }
-        catch (Exception e) { Log.Write("Einstellungen neu lesen: " + e.Message); return false; }
+        catch (Exception e)
+        {
+            locked = Files.IsLocked(e);
+            if (!locked) Log.Write("Einstellungen neu lesen: " + e.Message);
+            return false;
+        }
         Settings snapshot;
         lock (gate)
         {
@@ -136,6 +169,7 @@ public sealed class SettingsStore
             else if (Settings.TryFromJson(text, out var s)) current = s;
             else { Log.Write("Einstellungen neu lesen: kein gültiges JSON – behalte die bisherigen"); return false; }
             lastText = text;
+            unread = false;
             snapshot = current.Clone();
         }
         Changed?.Invoke(snapshot);
@@ -159,13 +193,14 @@ public sealed class SettingsStore
             // erst das einlesen, sonst würde diese Änderung die fremde überschreiben
             try
             {
-                var onDisk = File.Exists(file) ? File.ReadAllText(file) : null;
+                var onDisk = File.Exists(file) ? Files.Patiently(() => File.ReadAllText(file)) : null;
                 if (onDisk != null && onDisk != lastText)
                 {
                     if (Settings.TryFromJson(onDisk, out var fresh)) { current = fresh; lastText = onDisk; }
                     // Von Hand bearbeitet mit Tippfehler: gleich wird überschrieben, also vorher sichern
                     else Broken.Keep(file, "kein gültiges JSON");
                 }
+                unread = false;
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
@@ -173,11 +208,15 @@ public sealed class SettingsStore
             change(copy);
             current = copy;
             snapshot = copy.Clone();
-            var tmp = file + ".tmp";
-            var json = current.ToJson();
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, file, overwrite: true);
-            lastText = json;
+            if (unread) Log.Write("Einstellungen gesperrt und noch nie gelesen – Änderung nicht gespeichert, damit nichts verloren geht");
+            else
+            {
+                var tmp = file + ".tmp";
+                var json = current.ToJson();
+                Files.Patiently(() => { File.WriteAllText(tmp, json); return true; });
+                Files.Replace(tmp, file);
+                lastText = json;
+            }
         }
         Changed?.Invoke(snapshot);
     }
@@ -219,6 +258,7 @@ public sealed class SettingsFileWatcher : IDisposable
             fsw.EnableRaisingEvents = true;
         }
         catch (Exception e) { Log.Write("Einstellungen beobachten: " + e.Message); }
+        if (store.Unread) Schedule();
     }
 
     DateTime WriteTime()
@@ -227,10 +267,10 @@ public sealed class SettingsFileWatcher : IDisposable
         catch { return default; }
     }
 
-    void Schedule()
+    void Schedule(int ms = 150)
     {
         if (Volatile.Read(ref disposed) != 0) return;
-        try { debounce.Change(150, Timeout.Infinite); } catch (ObjectDisposedException) { }
+        try { debounce.Change(ms, Timeout.Infinite); } catch (ObjectDisposedException) { }
     }
 
     void Fire()
@@ -239,7 +279,12 @@ public sealed class SettingsFileWatcher : IDisposable
         lastWrite = WriteTime();
         post(() =>
         {
-            try { if (store.ReloadIfChanged()) afterReload?.Invoke(); }
+            try
+            {
+                if (store.ReloadIfChanged(out bool locked)) afterReload?.Invoke();
+                // Gerade gesperrt: dranbleiben, sonst bliebe die Änderung bis zum nächsten Speichern unbemerkt
+                else if (locked) Schedule(500);
+            }
             catch (Exception e) { Log.Write("Einstellungen übernehmen: " + e.Message); }
         });
     }
@@ -291,8 +336,8 @@ public sealed class HistoryStore
             loaded = true;
         }
         // Kurz gesperrt (Virenscanner, Sicherung): beim nächsten Mal wieder versuchen, nicht mit leerem Verlauf überschreiben
-        catch (IOException) { }
-        catch (Exception e) when (e is JsonException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        catch (JsonException e)
         {
             Broken.Keep(file, e.Message);
             stamp = Stamp();
@@ -335,9 +380,14 @@ public sealed class HistoryStore
     {
         if (!loaded) return;
         var tmp = file + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(items, Json));
-        File.Move(tmp, file, overwrite: true);
-        stamp = Stamp();
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(items, Json));
+            Files.Replace(tmp, file);
+            stamp = Stamp();
+        }
+        // Das Diktat selbst ist längst eingefügt: kein Fehler für den Nutzer – beim nächsten Speichern ist der Eintrag dabei
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log.Write("Verlauf nicht gespeichert: " + e.Message); }
     }
 }
 
@@ -379,8 +429,13 @@ public class FileSecretStore : ISecretStore
         try
         {
             if (!System.IO.File.Exists(File)) return new();
-            var raw = Unprotect(System.IO.File.ReadAllBytes(File));
+            var raw = Unprotect(Files.Patiently(() => System.IO.File.ReadAllBytes(File)));
             return JsonSerializer.Deserialize<Dictionary<string, string>>(raw) ?? new();
+        }
+        // Nur gesperrt ist nicht kaputt: Sonst überschriebe das Speichern eines Schlüssels alle anderen
+        catch (Exception e) when (e is not FileNotFoundException && Files.IsLocked(e))
+        {
+            throw new FluesterException("Schlüsseldatei gerade gesperrt – gleich noch einmal versuchen");
         }
         catch
         {
@@ -393,7 +448,11 @@ public class FileSecretStore : ISecretStore
     {
         var env = Secrets.FromEnvironment(providerId);
         if (env != null) return env;
-        lock (gate) return Load().TryGetValue(providerId, out var k) && k.Length > 0 ? k : null;
+        lock (gate)
+        {
+            try { return Load().TryGetValue(providerId, out var k) && k.Length > 0 ? k : null; }
+            catch (FluesterException e) { Log.Write(e.Message); return null; }
+        }
     }
 
     public void Set(string providerId, string? key)
@@ -419,7 +478,7 @@ public class FileSecretStore : ISecretStore
                     fs.Write(bytes);
                 System.IO.File.SetUnixFileMode(tmp, UnixFileMode.UserRead | UnixFileMode.UserWrite);
             }
-            System.IO.File.Move(tmp, File, overwrite: true);
+            Files.Replace(tmp, File);
         }
     }
 }

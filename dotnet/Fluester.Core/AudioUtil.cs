@@ -126,26 +126,41 @@ public static class AudioUtil
     public static bool HasSpeech(ReadOnlySpan<float> samples, int sampleRate)
     {
         int frame = Math.Max(1, sampleRate / 50);
-        int loud = 0;
+        var levels = new List<double>();
         for (int i = 0; i + frame <= samples.Length; i += frame)
         {
             double sum = 0;
             for (int j = i; j < i + frame; j++) sum += samples[j] * samples[j];
-            if (Math.Sqrt(sum / frame) > 0.012) loud++;
+            levels.Add(Math.Sqrt(sum / frame));
         }
-        return loud >= 8;
+        if (levels.Count == 0) return false;
+        // Leises Mikrofon: Rauscht es kaum, ist auch deutlich unter der üblichen Schwelle schon Sprache
+        double noise = Percentile(levels, 0.2);
+        double limit = Math.Clamp(noise * 3, 0.005, 0.012);
+        return levels.Count(l => l > limit) >= 8;
+    }
+
+    static double Percentile(List<double> values, double share)
+    {
+        var sorted = values.Order().ToList();
+        return sorted[(int)((sorted.Count - 1) * share)];
     }
 
     /// <summary>Stille am Anfang/Ende abschneiden, mit 200 ms Rand.</summary>
     public static float[] TrimSilence(float[] samples, int sampleRate, float threshold = 0.008f)
     {
         int frame = Math.Max(1, sampleRate / 100);
-        bool Loud(int start)
+        float Peak(int start)
         {
             float m = 0;
             for (int j = start; j < Math.Min(samples.Length, start + frame); j++) m = Math.Max(m, Math.Abs(samples[j]));
-            return m > threshold * 3;
+            return m;
         }
+        // Leises Mikrofon: Schwelle an die lauten Stellen anpassen, sonst fiele leise Sprache als „Stille“ weg
+        var peaks = new List<double>();
+        for (int i = 0; i + frame <= samples.Length; i += frame) peaks.Add(Peak(i));
+        double limit = peaks.Count == 0 ? threshold * 3 : Math.Clamp(Percentile(peaks, 0.95) * 0.4, 0.004, threshold * 3);
+        bool Loud(int start) => Peak(start) > limit;
         int first = 0;
         while (first + frame < samples.Length && !Loud(first)) first += frame;
         int last = samples.Length - frame;

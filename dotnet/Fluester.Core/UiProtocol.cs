@@ -8,7 +8,11 @@ namespace Fluester.Core;
 // Kanal zwischen der Oberfläche (fluester-ui, Rust) und der Diktier-App – Protokoll: rust/IPC.md.
 // Eine Verbindung = eine Anfrage: eine Zeile JSON hin, eine Zeile JSON zurück.
 
-public sealed record UiStatus(string State, string HotkeyLabel, string Microphone, IReadOnlyList<string> Problems, string Engine);
+public sealed record UiStatus(string State, string HotkeyLabel, string Microphone, IReadOnlyList<string> Problems, string Engine)
+{
+    /// <summary>Diese Seite soll das offene Fenster zeigen (Tray-Menü › „Ganzen Verlauf zeigen“) – steht nur in einer Antwort.</summary>
+    public string? Page { get; init; }
+}
 public sealed record UiMic(string Id, string Name, bool IsDefault, bool Bluetooth);
 public sealed record UiMicTest(double Peak, double Rms);
 /// <summary>Aufgenommene Taste: Code wie <c>customHotkeyCode</c>, Name zum Anzeigen, und welche Wahl das ist
@@ -55,7 +59,9 @@ public static class UiProtocol
     {
         "capture-key" => TimeSpan.FromSeconds(15),
         "try-cleanup" => TimeSpan.FromSeconds(60),
-        "install-update" => TimeSpan.FromSeconds(120),
+        // Lädt ~75 MB: Langsames Internet darf dauern, ein Stillstand bricht den Download selbst ab
+        "install-update" => TimeSpan.FromMinutes(60),
+        "check-update" => TimeSpan.FromSeconds(12), // länger als die Anfrage selbst (10 s), sonst fehlt deren Meldung
         "mic-test" => TimeSpan.FromSeconds(14),
         "open-permission" => TimeSpan.FromMinutes(10), // Passwortabfrage (Linux) darf dauern
         _ => TimeSpan.FromSeconds(8),
@@ -126,6 +132,7 @@ public static class UiProtocol
                 o["microphone"] = st.Microphone;
                 o["problems"] = Strings(st.Problems);
                 o["engine"] = st.Engine;
+                if (st.Page != null) o["page"] = st.Page;
                 return o;
             case "reload-settings":
                 await host.ReloadSettingsAsync(ct);
@@ -203,7 +210,7 @@ public static class UiProtocol
     }
 
     /// <summary>Eine Zeile (bis <c>\n</c> oder Verbindungsende) lesen, höchstens <see cref="MaxRequestBytes"/>.
-    /// null = zu lang oder leer.</summary>
+    /// null = zu lang oder leer. Auch Zuviel wird zu Ende gelesen – sonst warten beide Seiten aufeinander.</summary>
     public static async Task<string?> ReadLineAsync(Stream stream, CancellationToken ct)
     {
         var buf = new byte[4096];
@@ -213,11 +220,10 @@ public static class UiProtocol
             int n = await stream.ReadAsync(buf, ct);
             if (n == 0) break;
             int nl = Array.IndexOf(buf, (byte)'\n', 0, n);
-            all.Write(buf, 0, nl >= 0 ? nl : n);
-            if (all.Length > MaxRequestBytes) return null;
+            if (all.Length <= MaxRequestBytes) all.Write(buf, 0, nl >= 0 ? nl : n);
             if (nl >= 0) break;
         }
-        if (all.Length == 0) return null;
+        if (all.Length == 0 || all.Length > MaxRequestBytes) return null;
         return Encoding.UTF8.GetString(all.GetBuffer(), 0, (int)all.Length).TrimEnd('\r');
     }
 

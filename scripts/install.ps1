@@ -42,7 +42,7 @@ if ($Uninstall) {
     Remove-Item $UninstallKey -Recurse -ErrorAction SilentlyContinue
     if (Test-Path $Dest) { Remove-Item $Dest -Recurse -Force }
     Ok "$Name entfernt."
-    Write-Host "Einstellungen und Verlauf: $env:APPDATA\Fluester  -  Modelle: $env:LOCALAPPDATA\Fluester" -ForegroundColor DarkGray
+    Write-Host "Einstellungen: $env:APPDATA\Fluester  -  Verlauf und Modelle: $env:LOCALAPPDATA\Fluester" -ForegroundColor DarkGray
     Write-Host "Ganz weg damit: Remove-Item -Recurse `"$env:APPDATA\Fluester`", `"$env:LOCALAPPDATA\Fluester`"" -ForegroundColor DarkGray
     return
 }
@@ -111,6 +111,10 @@ try {
     if (Test-Path $old) { Remove-Item $old -Recurse -Force -ErrorAction SilentlyContinue }
     # Herkunft "Internet" entfernen, damit SmartScreen nicht bei jedem Start fragt
     Get-ChildItem $Dest -Recurse -File | Unblock-File
+
+    # Autostart zeigt noch auf eine andere Kopie (frueher von Hand entpackt): auf diese umstellen, sonst startet weiter die alte
+    $run = (Get-ItemProperty -Path $RunKey -Name 'Fluester' -ErrorAction SilentlyContinue).Fluester
+    if ($run -and $run -notlike "*$Exe*") { Set-ItemProperty -Path $RunKey -Name 'Fluester' -Value "`"$Exe`" --background" }
 
     # Startmenue
     $wsh = New-Object -ComObject WScript.Shell

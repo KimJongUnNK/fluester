@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder();
+    #[cfg(windows)]
+    let config = config.tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+    config
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .user_agent("Fluester-UI")
@@ -41,6 +44,8 @@ pub fn describe(status: u16, body: &str) -> String {
     let detail = serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| {
+            // Gemini antwortet mit einer Liste: [{"error": …}]
+            let v = v.get(0).cloned().unwrap_or(v);
             v.get("error")
                 .and_then(|e| e.get("message").or(Some(e)))
                 .and_then(Value::as_str)
@@ -114,8 +119,16 @@ pub fn list_models(base: &str, key: &str, transcription: bool) -> Result<Vec<Str
 
 /// Chat-Test: kurze Anfrage, Antwort muss lesbar sein.
 pub fn test_chat(base: &str, key: &str, model: &str) -> Result<String, String> {
+    match chat(base, key, model, accepts_temperature(model)) {
+        // Modell kennt keine eigene Temperatur – ohne nochmal, wie die App
+        Err(e) if e.to_lowercase().contains("temperature") => chat(base, key, model, false),
+        r => r,
+    }
+}
+
+fn chat(base: &str, key: &str, model: &str, temperature: bool) -> Result<String, String> {
     let mut body = json!({ "model": model, "messages": [{ "role": "system", "content": "Antworte nur mit: ok" }, { "role": "user", "content": "Test" }] });
-    if accepts_temperature(model) {
+    if temperature {
         body["temperature"] = json!(0.2);
     }
     if is_anthropic(base) {
@@ -165,8 +178,18 @@ pub fn test_transcription(base: &str, key: &str, model: &str) -> Result<String, 
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
     let req = auth_body(agent(Duration::from_secs(30)).post(&url(base, "/audio/transcriptions")?), base, key)
         .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
-    read(req.send(&body[..]).map_err(net_err)?)?;
-    Ok("Verbindung steht".into())
+    let text = read(req.send(&body[..]).map_err(net_err)?)?;
+    if is_transcription(&text) { Ok("Verbindung steht".into()) } else { Err("Unerwartete Antwort der Spracherkennung".into()) }
+}
+
+/// Antwort einer Spracherkennung: JSON mit `text` oder reiner Text – keine Webseite (falsche Adresse, WLAN-Anmeldung).
+fn is_transcription(body: &str) -> bool {
+    let b = body.trim_start();
+    if b.starts_with('{') {
+        return serde_json::from_str::<Value>(b).is_ok_and(|v| v.get("text").is_some_and(Value::is_string));
+    }
+    let start: String = b.chars().take(5).collect::<String>().to_lowercase();
+    !start.starts_with("<!") && start != "<html"
 }
 
 /// Zustand einer Hintergrund-Aufgabe für die Oberfläche.
@@ -207,6 +230,9 @@ enum Part {
     Data(Vec<u8>),
     End,
 }
+
+/// Ergebnis, wenn der Nutzer selbst „Abbrechen“ geklickt hat – kein Fehler zum Anzeigen.
+pub const CANCELLED: &str = "Abgebrochen";
 
 /// So lange darf ein Download ohne neue Daten hängen.
 const STALL: Duration = Duration::from_secs(60);
@@ -256,7 +282,7 @@ pub fn download(url_: &str, dest: PathBuf, size_hint: u64, progress: Shared<()>,
         let mut alive = last;
         loop {
             if cancel.load(Ordering::Relaxed) {
-                return Err("Abgebrochen".into());
+                return Err(CANCELLED.into());
             }
             match rx.recv_timeout(Duration::from_millis(200)) {
                 Ok(part) => match part? {
@@ -296,6 +322,25 @@ pub fn download(url_: &str, dest: PathBuf, size_hint: u64, progress: Shared<()>,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_transcription_counts_as_connected() {
+        assert!(is_transcription(r#"{"text":""}"#) && is_transcription("") && is_transcription("Hallo"));
+        assert!(!is_transcription("<!DOCTYPE html><html>") && !is_transcription("\n<HTML>") && !is_transcription(r#"{"status":"ok"}"#));
+    }
+
+    #[test]
+    fn list_shaped_errors_are_readable() {
+        assert_eq!(describe(400, r#"[{"error":{"code":400,"message":"API key not valid"}}]"#), "Server-Fehler 400: API key not valid");
+    }
+
+    /// Echtes HTTPS mit den Zertifikaten des Systems: `cargo test -- --ignored`
+    #[test]
+    #[ignore = "braucht Internet"]
+    fn https_with_system_certificates() {
+        assert!(list_models("https://api.groq.com/openai/v1", "", false).unwrap_err().starts_with("API-Schlüssel ungültig"));
+        assert!(list_models("https://self-signed.badssl.com", "", false).unwrap_err().starts_with("Server nicht erreichbar"));
+    }
 
     #[test]
     fn parses_model_lists() {

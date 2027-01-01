@@ -39,11 +39,16 @@ public static class TextPipeline
         if (options.SpokenPunctuation) t = ApplySpokenPunctuation(t);
         if (options.RemoveFillers)
         {
+            bool hadWords = HasWords(t);
             t = RemoveFillers(t);
+            // Nur „Ähm.“ gesagt: nichts einfügen statt eines einsamen Punkts (ein diktiertes „Punkt“ bleibt)
+            if (hadWords && !HasWords(t)) return "";
             t = RemoveStutters(t);
         }
         return FixSpacing(t);
     }
+
+    static bool HasWords(string s) => s.Any(char.IsLetterOrDigit);
 
     /// <summary>Nach dem Sprachmodell: Wörterbuch, Leerzeichen, Großschreibung, Stil.</summary>
     public static string FinalizeText(string text, CleanupOptions options, IEnumerable<DictionaryEntry>? dictionary = null)
@@ -130,9 +135,10 @@ public static class TextPipeline
     static string ReplaceFiller(string text, string core, bool requireDelimiter)
     {
         var after = requireDelimiter ? @"(?:[ \t]*(?:,|…|\.\.\.))" : @"(?:[ \t]*(?:,|…|\.\.\.))?";
-        var re = Text.Re(@"([ \t]*,)?[ \t]*(?<![\p{L}\p{N}])(" + core + @")(?![\p{L}\p{N}])" + after);
+        var re = Text.Re(@"([ \t]*,)?[ \t]*(?<![\p{L}\p{N}])(" + core + @")(?![\p{L}\p{N}]|-\p{L})" + after);
         var sb = new StringBuilder();
-        int last = 0;
+        var chars = text.ToCharArray();
+        int last = 0, sentence = -1;   // sentence: Hierhin ist der Satzanfang gewandert („Ähm, äh, ich“)
         foreach (Match m in re.Matches(text))
         {
             bool hadComma = m.Groups[1].Success;
@@ -152,11 +158,18 @@ public static class TextPipeline
             while (w < text.Length && char.IsLetter(text[w])) w++;
             var nextWord = text[k..w].ToLowerInvariant();
             if (filler.Equals("um", StringComparison.OrdinalIgnoreCase) && AfterGermanUm.Contains(nextWord)) continue;
-            sb.Append(text, last, m.Index - last);
+            // „Um 4. Ähm, ich komme“: Das große Ä stand am Satzanfang, also beginnt der Satz jetzt mit dem nächsten Wort
+            int at = m.Groups[2].Index;
+            if (char.IsUpper(chars[at]) && (at == sentence || AtSentenceStart(text, at)) && w > k && !KeepsLowerStart(text, k))
+            {
+                chars[k] = char.ToUpperInvariant(chars[k]);
+                sentence = k;
+            }
+            sb.Append(chars, last, m.Index - last);
             sb.Append(hadComma && CommaKeepers.Contains(nextWord) ? ", " : " ");
             last = end;
         }
-        sb.Append(text, last, text.Length - last);
+        sb.Append(chars, last, text.Length - last);
         return FixSpacing(sb.ToString());
     }
 
@@ -165,6 +178,7 @@ public static class TextPipeline
     {
         "der", "die", "das", "den", "dem", "des", "had", "that", "sie", "is", "es", "ja", "nein", "no", "so",
         "na", "ha", "haha", "bye", "very", "sehr", "yeah", "tschüss", "danke", "bitte", "gut", "mal",
+        "was", "wer", // „Weißt du, was was kostet?“
         "ihr", "her", // „Hat er ihr ihr Buch gegeben?“, „I gave her her book“
     };
 
@@ -172,8 +186,12 @@ public static class TextPipeline
     static readonly HashSet<string> NumberWords = new()
     {
         "null", "eins", "zwei", "zwo", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun", "zehn", "elf", "zwölf",
+        "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig", "hundert", "twenty", "thirty", "forty", "fifty",
         "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve",
     };
+
+    /// <summary>Zugleich Artikel und Relativpronomen: „Die, die die Arbeit machen“ ist ein richtiger Satz.</summary>
+    static readonly HashSet<string> RelativePronouns = new() { "der", "die", "das", "den", "dem" };
 
     /// <summary>Stotterer: „ich ich wollte“ → „ich wollte“. Artikel erst ab dreifacher Wiederholung.
     /// Über ein Komma hinweg nur am Satz- bzw. Teilsatzanfang („Ich, ich wollte“) – „Das glaube ich, ich bin sicher“
@@ -189,7 +207,13 @@ public static class TextPipeline
             int repeats = m.Groups[2].Value.Split(new[] { ' ', ',' }, StringSplitOptions.RemoveEmptyEntries).Length;
             if (DoubleOk.Contains(word.ToLowerInvariant()) && repeats < 2) continue;
             if (NumberWords.Contains(word.ToLowerInvariant())) continue;
-            if (m.Groups[2].Value.Contains(',') && !AtClauseStart(text, m.Index)) continue;
+            if (m.Groups[2].Value.Contains(',') && (RelativePronouns.Contains(word.ToLowerInvariant()) || !AtClauseStart(text, m.Index))) continue;
+            // Buchstabiert („B B C“), außer dem englischen „I I think“
+            if (word.Length == 1 && word is not ("I" or "i")) continue;
+            // Groß- und Kleinschreibung verschieden: zwei Wörter („Die Waren waren teuer“, „gutes Essen essen“). Am Satzanfang
+            // ist das erste ohnehin groß – dort nur kurze Wörter wie „Ich ich“, nicht „Kosten kosten“
+            bool sameCase = Regex.Matches(m.Groups[2].Value, @"\p{L}+").All(r => r.Value == word);
+            if (!sameCase && (word.Length > 4 || !AtClauseStart(text, m.Index))) continue;
             sb.Append(text, last, m.Index - last);
             sb.Append(word);
             last = m.Index + m.Length;
@@ -206,37 +230,69 @@ public static class TextPipeline
         return i < 0 || ".!?,;:\n\"„“«»(–-".Contains(text[i]);
     }
 
+    /// <summary>Steht vor <paramref name="index"/> nur Leerraum seit Textanfang, Zeilenanfang oder Satzende?</summary>
+    static bool AtSentenceStart(string text, int index)
+    {
+        int i = index - 1;
+        while (i >= 0 && Text.IsHSpace(text[i])) i--;
+        return i < 0 || ".!?\n".Contains(text[i]);
+    }
+
     // ───────────────────────── Gesprochene Befehle
 
-    /// <summary>Nach Artikel & Co. ist es Inhalt, kein Befehl: „die neue Zeile im Code“, „einen neuen Absatz im Vertrag“, „der Punkt ist“.</summary>
-    const string NotAfterDeterminer = @"(?<!\b(?:der|die|das|den|dem|des|ein|eine|einen|einem|einer|eines|kein|keine|keinen|keinem|keiner|mein|meine|meinen|meinem|meiner|dein|deine|deinen|deinem|deiner|unser|unsere|unseren|unserem|unserer|diese|dieser|diesen|diesem|dieses|jede|jeder|jeden|jedem|jedes|im|zum|zur|vom|am|the|a|an|this|that|my|your|our|every|each)[ \t])";
+    const string EnglishDeterminers = "the|a|this|that|my|your|our|every|each";
+    /// <summary>Artikel & Co. je Geschlecht – nur der passende macht aus dem Befehl Inhalt: „eine neue Zeile“, aber nicht
+    /// „Ich mache das neue Zeile“ oder „Ruf mich an neue Zeile“.</summary>
+    const string Feminine = "die|eine|keine|meine|deine|seine|ihre|unsere|eure|diese|jede|welche|" + EnglishDeterminers;
+    const string MasculineOrNeuter = "dem|des|(?:k|m|d|s)?ein(?:en|em|es)?|ihr(?:en|em|es)?|unser(?:en|em|es)?|dies(?:er|en|em|es)|jed(?:er|en|em|es)|im|zum|vom|am|beim|" + EnglishDeterminers;
+    const string Masculine = "der|den|" + MasculineOrNeuter;
+    const string Neuter = "das|ins|" + MasculineOrNeuter;
+
+    /// <summary>Nach Artikel & Co. ist es Inhalt, kein Befehl: „die neue Zeile im Code“, „einen neuen Absatz im Vertrag“,
+    /// „der Punkt ist“ – auch mit einem Wort dazwischen („eine ganz neue Zeile“).</summary>
+    static string NotAfter(string determiners) =>
+        @"(?<!(?<!\p{L})(?:" + determiners + @")[ \t]+(?:(?:ganz|völlig|komplett|einzige|erste|zweite|letzte|weitere|ersten|zweiten|letzten|einzigen|weiteren|very|first|last|whole)[ \t]+)?)";
 
     public static string ApplySpokenCommands(string text)
     {
         const string paragraph = @"(?:neuer|neuen|nächster|nächsten)\s+absatz|new\s+paragraph|next\s+paragraph";
-        const string line = @"(?:neue|nächste)\s+zeile|zeilenumbruch|new\s+line|next\s+line|line\s+break";
-        var t = Text.Replace(text, @"[ \t]*(?:[,;:][ \t]*)?(?<![\p{L}])" + NotAfterDeterminer + "(?:" + paragraph + @")(?![\p{L}])[.,;:!]?[ \t]*", "\n\n");
-        return Text.Replace(t, @"[ \t]*(?:[,;:][ \t]*)?(?<![\p{L}])" + NotAfterDeterminer + "(?:" + line + @")(?![\p{L}])[.,;:!]?[ \t]*", "\n");
+        const string line = @"(?:neue|nächste)\s+zeile|new\s+line|next\s+line";
+        const string lineBreak = @"zeilenumbruch|line\s+break";
+        string Command(string words, string determiners) => @"[ \t]*(?:[,;:][ \t]*)?(?<![\p{L}])" + NotAfter(determiners) + "(?:" + words + @")(?![\p{L}])[.,;:!]?[ \t]*";
+        var t = Text.Replace(text, Command(paragraph, Masculine), "\n\n");
+        t = Text.Replace(t, Command(line, Feminine), "\n");
+        return Text.Replace(t, Command(lineBreak, Masculine), "\n");
     }
 
-    static readonly (string Word, string Sign)[] PunctuationWords =
+    static readonly (string Word, string Sign, string Determiners)[] PunctuationWords =
     {
-        ("fragezeichen", "?"), ("ausrufezeichen", "!"), ("doppelpunkt", ":"), ("semikolon", ";"), ("strichpunkt", ";"),
-        ("komma", ","), ("punkt", "."), ("bindestrich", "-"), ("gedankenstrich", " –"), ("klammer auf", " ("), ("klammer zu", ")"),
-        ("question mark", "?"), ("exclamation mark", "!"), ("exclamation point", "!"), ("full stop", "."), ("period", "."),
-        ("comma", ","), ("colon", ":"), ("semicolon", ";"), ("open paren", " ("), ("close paren", ")"), ("dash", " –"),
+        ("fragezeichen", "?", Neuter), ("ausrufezeichen", "!", Neuter), ("doppelpunkt", ":", Masculine), ("semikolon", ";", Neuter), ("strichpunkt", ";", Masculine),
+        ("komma", ",", Neuter), ("punkt", ".", Masculine + "|um"), ("bindestrich", "-", Masculine), ("gedankenstrich", " –", Masculine),
+        ("klammer auf", " (", Feminine), ("klammer zu", ")", Feminine),
+        ("question mark", "?", EnglishDeterminers), ("exclamation mark", "!", EnglishDeterminers + "|an"), ("exclamation point", "!", EnglishDeterminers + "|an"),
+        ("full stop", ".", EnglishDeterminers), ("period", ".", EnglishDeterminers), ("comma", ",", EnglishDeterminers), ("colon", ":", EnglishDeterminers),
+        ("semicolon", ";", EnglishDeterminers), ("open paren", " (", EnglishDeterminers + "|an"), ("close paren", ")", EnglishDeterminers), ("dash", " –", EnglishDeterminers),
     };
+
+    /// <summary>Komma und Punkt in Zahlen und Internet-Adressen: „3 Komma 5“ → „3,5“, „www Punkt orf Punkt at“ → „www.orf.at“.</summary>
+    static string JoinNumbersAndAddresses(string text)
+    {
+        var t = Text.Replace(text, @"(?<=\d)[ \t]+komma[ \t]+(?=\d)", ",");
+        t = Text.Replace(t, @"(?<=(?<![\p{L}\p{N}])www)[ \t]+punkt[ \t]+(?=[\p{L}\p{N}])", ".");
+        return Text.Replace(t, @"(?<=[\p{L}\p{N}])[ \t]+punkt[ \t]+(?=(?:com|de|at|ch|net|org|eu|io|info)(?![\p{L}\p{N}]))", ".");
+    }
 
     /// <summary>„Hallo Komma wie geht's Fragezeichen“ → „Hallo, wie geht's?“ (nur wenn eingeschaltet).</summary>
     public static string ApplySpokenPunctuation(string text)
     {
-        var t = text;
-        foreach (var (word, sign) in PunctuationWords)
+        var t = JoinNumbersAndAddresses(text);
+        foreach (var (word, sign, determiners) in PunctuationWords)
         {
             var w = string.Join(@"\s+", word.Split(' ').Select(Regex.Escape));
             // Hat die Erkennung das Zeichen selbst schon gesetzt („Fragezeichen?“), nicht verdoppeln
-            var tail = "(?:[,.]|" + Regex.Escape(sign.Trim()) + ")?" + (sign == "-" ? @"[ \t]*" : "");
-            t = Text.Replace(t, @"[ \t]*[,.]?[ \t]*(?<![\p{L}])" + NotAfterDeterminer + w + @"(?![\p{L}])" + tail, Text.EscapeReplacement(sign));
+            // („Klammer zu.“ – der Punkt beendet den Satz und bleibt)
+            var tail = "(?:" + (sign == ")" ? "" : "[,.]|") + Regex.Escape(sign.Trim()) + ")?" + (sign == "-" ? @"[ \t]*" : "");
+            t = Text.Replace(t, @"[ \t]*[,.]?[ \t]*(?<![\p{L}])" + NotAfter(determiners) + w + @"(?![\p{L}])" + tail, Text.EscapeReplacement(sign));
         }
         return FixSpacing(t);
     }
@@ -272,6 +328,11 @@ public static class TextPipeline
     /// <summary>Abkürzungen, die nie am Satzende stehen („Dr. Müller“, „z. B. morgen“) – Text bis vor den Punkt.</summary>
     static readonly Regex AbbreviationBeforeDot = Text.Re(@"(?<![\p{L}\p{N}])(?:z|z\. ?b|d|d\. ?h|u|dr|prof|nr|ca|bzw|evtl|ggf|inkl|bspw|vgl|mr|mrs|st)$");
 
+    /// <summary>Abkürzungen, die auch am Satzende stehen können: nur vor einer Zahl, einem kleinen Wort oder einer Einheit mitten im Satz
+    /// („max. 5“, „Hauptstr. 5“, „3 Mio. Euro“ – aber „3 Mio. Das ist viel“).</summary>
+    static readonly Regex WeakAbbreviationBeforeDot = Text.Re(@"(?:(?<![\p{L}\p{N}])(?:mio|mrd|max|min|tel|std|abs)|str)$");
+    static readonly HashSet<string> Units = new() { "euro", "dollar", "franken", "pfund", "menschen", "einwohner", "tonnen", "kilometer" };
+
     static readonly HashSet<string> Months = new()
     {
         "januar", "jänner", "februar", "märz", "april", "mai", "juni", "juli", "august", "september", "oktober", "november", "dezember",
@@ -288,7 +349,9 @@ public static class TextPipeline
         int b = a;
         while (b < s.Length && char.IsLetter(s[b])) b++;
         if (afterDigit) return a < b && (char.IsLower(s[a]) || Months.Contains(s[a..b].ToLowerInvariant()));
-        return a < s.Length && AbbreviationBeforeDot.IsMatch(s[..i]);
+        if (a >= s.Length) return false;
+        if (AbbreviationBeforeDot.IsMatch(s[..i])) return true;
+        return (char.IsDigit(s[a]) || char.IsLower(s[a]) || Units.Contains(s[a..b].ToLowerInvariant())) && WeakAbbreviationBeforeDot.IsMatch(s[..i]);
     }
 
     /// <summary>Wo die Korrektur endet – Punkt und Komma in Zahlen („4,50“) und Abkürzungen („ca. 6“) zählen nicht.</summary>
@@ -328,12 +391,14 @@ public static class TextPipeline
             else
             {
                 // eigener Satz: vorherigen Satz entfernen
-                var b = before;
-                if (b.Length > 0 && ".!?".Contains(b[^1])) b = b[..^1];
+                // („…“, „?!“ und Zeilenumbrüche gehören noch zu ihm)
+                var b = before.TrimEnd().TrimEnd('.', '!', '?', '…');
                 int cut = LastSentenceEnd(b);
                 before = cut >= 0 ? b[..(cut + 1)] : "";
             }
-            return Text.TrimH(before + " " + after);
+            // Der gestrichene Satz stand in einer eigenen Zeile: keine Leerzeile zurücklassen
+            if (before.Length == 0 || before[^1] == '\n') after = after.TrimStart();
+            return Text.TrimH(before + " " + CapitalizeFirst(after));
         }
         // 2) „…, ich meine …“
         foreach (var marker in CorrectionMarkers)
@@ -359,8 +424,9 @@ public static class TextPipeline
             {
                 if (TrimPunctuation(words[i].ToLowerInvariant()) == first) { cutAt = i; break; }
             }
-            // Einzelnes Wort ersetzt das letzte – eine Zahl aber nur eine Zahl („5 Stühle, ich meine 6“ ergäbe sonst „5 6“)
-            if (cutAt == null && corrWords.Length == 1 && words.Count >= 2 && (!IsNumber(first) || IsNumber(words[^1]))) cutAt = words.Count - 1;
+            if (cutAt is int anchor && !Restates(words, anchor, corrWords, first)) cutAt = null;
+            // Einzelnes Wort ersetzt das letzte, wenn es dessen Art hat
+            else if (cutAt == null && corrWords.Length == 1 && words.Count >= 2 && SameKind(words[^1], corrWords[0])) cutAt = words.Count - 1;
             // Nicht sicher, was korrigiert wird: Text unverändert lassen
             if (cutAt is not int c) continue;
             words.RemoveRange(c, words.Count - c);
@@ -369,6 +435,45 @@ public static class TextPipeline
             return Text.TrimH(kept.Length == 0 ? right : kept + " " + right);
         }
         return null;
+    }
+
+    static readonly HashSet<string> GermanArticlesAndPronouns = new()
+    {
+        "der", "die", "das", "den", "dem", "des", "ein", "eine", "einen", "einem", "einer", "eines", "dieser", "diese", "dieses", "diesen", "diesem",
+        "ich", "du", "er", "sie", "es", "wir", "ihr", "man", "mich", "dich", "ihn", "uns", "euch", "mir", "dir", "ihm", "ihnen", "und", "aber", "ist", "sind", "war",
+    };
+    static readonly HashSet<string> EnglishArticlesAndPronouns = new() { "the", "a", "an", "my", "your", "our", "this", "that", "i", "you", "he", "she", "it", "we", "they", "and", "but", "is", "are", "was" };
+
+    /// <summary>Sagt die Korrektur wirklich dasselbe Satzstück noch einmal? „das“, „ich“ & Co. kommen in jedem Satz vor: „Das Essen war gut,
+    /// ich meine das Dessert war schlecht“ ist keine Korrektur. Im Zweifel bleibt der Text, wie er gesagt wurde.</summary>
+    static bool Restates(List<string> words, int anchor, string[] correction, string first)
+    {
+        // Auch das nächste Wort gleich („wir treffen uns morgen, ich meine wir treffen uns übermorgen“): eindeutig
+        if (correction.Length > 1 && anchor + 1 < words.Count && Bare(words[anchor + 1]) == Bare(correction[1])) return true;
+        // Deutlich länger als das ersetzte Stück: eher ein neuer Gedanke
+        if (correction.Length > words.Count - anchor + 3) return false;
+        // Artikel + Hauptwort („das Rad, ich meine das Auto“) – deutsche Hauptwörter sind groß
+        if (GermanArticlesAndPronouns.Contains(first)) return correction.Length is >= 2 and <= 4 && char.IsUpper(TrimPunctuation(correction[^1]).FirstOrDefault());
+        return !EnglishArticlesAndPronouns.Contains(first) || correction.Length is 2 or 3;
+    }
+
+    static string Bare(string word) => TrimPunctuation(word.ToLowerInvariant());
+
+    /// <summary>Wörter, die nichts ersetzen („Ich weiß nicht, ich meine ja …“) und nicht ersetzt werden.</summary>
+    static readonly HashSet<string> NeverSwapped = new()
+    {
+        "nicht", "nichts", "kein", "keine", "keinen", "nie", "niemals", "ja", "nein", "doch", "halt", "eben", "okay", "ok", "klar", "also", "nur", "schon",
+        "wirklich", "echt", "eigentlich", "aber", "und", "oder", "auch", "not", "never", "yes", "no", "yeah", "really", "well", "but", "and",
+    };
+
+    /// <summary>Kann das eine Wort das andere ersetzen? Zahl für Zahl („5 Stühle, ich meine 6“ ergäbe sonst „5 6“), großes Wort für großes,
+    /// kleines für kleines („Paul gesehen, ich meine Peter“ ergäbe sonst „Paul Peter“).</summary>
+    static bool SameKind(string old, string replacement)
+    {
+        string a = TrimPunctuation(old), b = TrimPunctuation(replacement);
+        if (a.Length == 0 || b.Length == 0) return false;
+        if (IsNumber(a) || IsNumber(b)) return IsNumber(a) && IsNumber(b);
+        return char.IsUpper(a[0]) == char.IsUpper(b[0]) && !NeverSwapped.Contains(a.ToLowerInvariant()) && !NeverSwapped.Contains(b.ToLowerInvariant());
     }
 
     static string TrimPunctuation(string s)
@@ -459,8 +564,8 @@ public static class TextPipeline
         t = Text.Replace(t, @"[ \t]+([,;:!?…)\]]|\.(?![\p{L}\p{N}]))", "$1");   // kein Leerzeichen vor Satzzeichen (aber „mit .NET“)
         t = Text.Replace(t, @"([(\[])[ \t]+", "$1");          // keins nach öffnender Klammer
         t = Text.Replace(t, @",\s*,", ",");                   // doppelte Kommas
-        t = Text.Replace(t, @"([,;])(\p{L})", "$1 $2");       // Leerzeichen nach Komma/Semikolon
-        t = Text.Replace(t, @"([!?])(\p{Lu})", "$1 $2");      // und nach !/? vor neuem Satz
+        // Leerzeichen nach Komma/Semikolon und nach !/? vor neuem Satz – aber nicht mitten in einem Link
+        t = Regex.Replace(t, @"\S*://\S*|[,;](?=\p{L})|[!?](?=\p{Lu})", m => m.Length > 1 ? m.Value : m.Value + " ");
         t = Text.Replace(t, @"[ \t]*\n[ \t]*", "\n");         // Zeilen sauber
         t = Text.Replace(t, @"\n{3,}", "\n\n");
         t = Text.Replace(t, @"^[ \t,;]+", "");                 // kein Komma am Anfang
@@ -530,7 +635,7 @@ public static class TextPipeline
         if (char.IsLower(s[i]) && s[i..e].Any(char.IsUpper)) return true;
         while (e < s.Length && !char.IsWhiteSpace(s[e])) e++;
         var word = s[i..e];
-        return word.Contains('@') || word.Contains("://");
+        return word.Contains('@') || word.Contains("://") || word.StartsWith("www.");
     }
 
     public static string CapitalizeFirst(string s) =>

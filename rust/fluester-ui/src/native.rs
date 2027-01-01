@@ -57,6 +57,40 @@ pub fn style_window(handle: &impl raw_window_handle::HasWindowHandle, os: Os, p:
     let _ = (handle, p);
 }
 
+/// Fenster mittig auf den Bildschirm setzen und nie größer als den Platz über der Taskleiste (nur Windows) – auf kleinen oder stark
+/// vergrößerten Bildschirmen lag der untere Rand sonst außerhalb.
+pub fn place_window(handle: &impl raw_window_handle::HasWindowHandle) {
+    #[cfg(windows)]
+    if let Ok(h) = handle.window_handle()
+        && let raw_window_handle::RawWindowHandle::Win32(w) = h.as_raw()
+    {
+        win::place(w.hwnd.get() as _);
+    }
+    #[cfg(not(windows))]
+    let _ = handle;
+}
+
+/// Lage und Größe in der Arbeitsfläche: (links, oben, Breite, Höhe).
+#[cfg(any(windows, test))]
+fn fit(area: (i32, i32, i32, i32), size: (i32, i32)) -> (i32, i32, i32, i32) {
+    let (left, top, right, bottom) = area;
+    let (w, h) = (size.0.min(right - left), size.1.min(bottom - top));
+    (left + (right - left - w) / 2, top + (bottom - top - h) / 2, w, h)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn window_fits_above_the_taskbar() {
+        // 1920 × 1080 bei 125 %: passt, mittig
+        assert_eq!(super::fit((0, 0, 1920, 1020), (1243, 922)), (338, 49, 1243, 922));
+        // 150 %: zu hoch – Höhe begrenzen
+        assert_eq!(super::fit((0, 0, 1920, 1020), (1486, 1097)), (217, 0, 1486, 1020));
+        // Zweiter Bildschirm links
+        assert_eq!(super::fit((-1280, 0, 0, 984), (980, 700)), (-1130, 142, 980, 700));
+    }
+}
+
 #[cfg(windows)]
 mod win {
     use crate::theme::Palette;
@@ -79,6 +113,24 @@ mod win {
         // Ältere Windows-Versionen kennen manche Attribute nicht → Fehler wird ignoriert.
         unsafe {
             DwmSetWindowAttribute(hwnd, attr, &value as *const u32 as _, std::mem::size_of::<u32>() as u32);
+        }
+    }
+
+    pub fn place(hwnd: windows_sys::Win32::Foundation::HWND) {
+        use windows_sys::Win32::Foundation::RECT;
+        use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos};
+        // SAFETY: gültiges Fenster-Handle von winit; die Strukturen leben für die Dauer der Aufrufe und haben die richtige Größe.
+        unsafe {
+            let mut r: RECT = std::mem::zeroed();
+            let mut info: MONITORINFO = std::mem::zeroed();
+            info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+            if GetWindowRect(hwnd, &mut r) == 0 || GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 {
+                return;
+            }
+            let a = info.rcWork;
+            let (x, y, w, h) = super::fit((a.left, a.top, a.right, a.bottom), (r.right - r.left, r.bottom - r.top));
+            SetWindowPos(hwnd, std::ptr::null_mut(), x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
         }
     }
 

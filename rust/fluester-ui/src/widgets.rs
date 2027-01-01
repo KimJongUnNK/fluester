@@ -149,7 +149,8 @@ pub fn choice(ui: &mut Ui, id: &str, current: &str, options: &[Choice], width: f
 pub fn choice_pairs(ui: &mut Ui, id: &str, current: &str, options: &[(&str, &str)], width: f32) -> Option<String> {
     let shown = options.iter().find(|(v, _)| *v == current).map(|(_, l)| l.to_string()).unwrap_or_else(|| current.to_string());
     let mut picked = None;
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+    // Lange Namen („Mikrofonarray (Intel® Smart Sound …)“) kürzen, sonst schiebt sich die Liste über die Beschriftung links
+    egui::ComboBox::from_id_salt(id).width(width).truncate().selected_text(shown).show_ui(ui, |ui| {
         for (v, l) in options {
             if ui.selectable_label(*v == current, *l).clicked() && *v != current {
                 picked = Some(v.to_string());
