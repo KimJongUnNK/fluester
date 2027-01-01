@@ -16,7 +16,7 @@ public static class SpeechEngines
 {
     public static ISpeechEngine Create(Settings s, ISecretStore secrets) => s.Engine switch
     {
-        EngineChoice.Cloud => new CloudSpeechEngine(s.CloudTranscription, secrets.Get(s.CloudTranscription.ProviderId)),
+        EngineChoice.Cloud => new CloudSpeechEngine(s.CloudTranscription.Filled(transcription: true), secrets.Get(s.CloudTranscription.ProviderId)),
         _ => new WhisperLocalEngine(WhisperModel.ById(s.WhisperModelId), s.UseGpu),
     };
 }
@@ -104,9 +104,12 @@ public sealed class WhisperLocalEngine(WhisperModel model, bool useGpu) : ISpeec
         return factory;
     }
 
-    public static void Unload()
+    public static void Unload() => Unload(Timeout.InfiniteTimeSpan);
+
+    /// <param name="patience">So lange auf eine laufende Erkennung warten, dann bleibt das Modell, wo es ist.</param>
+    public static void Unload(TimeSpan patience)
     {
-        Gate.Wait();
+        if (!Gate.Wait(patience)) return;
         try { factory?.Dispose(); factory = null; factoryKey = ""; } finally { Gate.Release(); }
     }
 
@@ -171,7 +174,7 @@ public static class ModelStore
                 var buf = new byte[1 << 16];
                 int n;
                 var lastReport = DateTime.MinValue;
-                while ((n = await src.ReadAsync(buf, ct)) > 0)
+                while ((n = await Updates.ReadAsync(src, buf, ct)) > 0)
                 {
                     await dst.WriteAsync(buf.AsMemory(0, n), ct);
                     done += n;

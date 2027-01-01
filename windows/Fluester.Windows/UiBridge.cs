@@ -15,8 +15,11 @@ static class UiLauncher
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
     const int SW_RESTORE = 9;
 
-    static Process? child;
+    static volatile Process? child;
     static bool childOnboarding;
+    /// <summary>Die Oberfläche startet hier nicht (z. B. kein OpenGL in einer virtuellen Maschine): gleich das alte Fenster nehmen.</summary>
+    static volatile bool unusable;
+    static string? pendingPage;
 
     /// <summary>Pfad zu fluester-ui.exe (FLUESTER_UI überschreibt, für Tests) oder null.</summary>
     public static string? Exe
@@ -30,17 +33,31 @@ static class UiLauncher
     }
 
     public static bool Running => child is { HasExited: false };
+    public static bool OnboardingOpen => Running && childOnboarding;
+
+    /// <summary>Seite, die das offene Fenster zeigen soll – geht mit der nächsten Statusantwort an die Oberfläche (einmal).</summary>
+    public static string? TakePage() => Interlocked.Exchange(ref pendingPage, null);
 
     /// <summary>Oberfläche öffnen. false = nicht vorhanden oder startet nicht (dann altes Fenster zeigen).</summary>
     /// <param name="closed">Wird (auf einem Hintergrund-Thread) gerufen, wenn das Fenster zugeht.</param>
-    public static bool Open(string? page, bool onboarding, Action? closed = null)
+    /// <param name="failed">Wird (auf einem Hintergrund-Thread) gerufen, wenn sie gleich nach dem Start abstürzt.</param>
+    public static bool Open(string? page, bool onboarding, Action? closed = null, Action? failed = null)
     {
+        if (unusable) return false;
         if (Running)
         {
-            // Einrichtung angefordert, aber die Einstellungen sind offen (oder umgekehrt): neu öffnen
-            if (childOnboarding == onboarding) { Focus(child!); return true; }
-            Close();
+            if (childOnboarding == onboarding)
+            {
+                // „Allgemein“ heißt hier nur „zeig das Fenster“: die offene Seite stehen lassen
+                if (page is not (null or "general")) pendingPage = page;
+                Focus(child!);
+                return true;
+            }
+            // Einrichtung angefordert, aber die Einstellungen sind offen (oder umgekehrt): neu öffnen. Bleibt das Fenster offen,
+            // fragt es gerade nach („Modell lädt noch“) – dann nicht abschießen
+            if (!AskToClose()) { Focus(child!); return true; }
         }
+        pendingPage = null;
         var exe = Exe;
         if (exe == null) return false;
         var psi = new ProcessStartInfo(exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(exe)! };
@@ -50,11 +67,30 @@ static class UiLauncher
         {
             var p = Process.Start(psi);
             if (p == null) return false;
-            p.EnableRaisingEvents = true;
-            if (closed != null) p.Exited += (_, _) => closed();
             child = p;
             childOnboarding = onboarding;
             Log.Write($"Oberfläche gestartet ({(onboarding ? "Einrichtung" : page ?? "Einstellungen")})");
+            var started = Environment.TickCount64;
+            p.Exited += (_, _) =>
+            {
+                // Selbst geschlossen (Close) → child ist schon ein anderes: kein Absturz
+                int code = 0;
+                try { if (child == p) code = p.ExitCode; } catch (InvalidOperationException) { }
+                if (code != 0)
+                {
+                    double lived = (Environment.TickCount64 - started) / 1000.0;
+                    Log.Write($"Oberfläche nach {lived:0.0} s mit Code {code} beendet");
+                    if (lived < 10 && failed != null)
+                    {
+                        unusable = true;
+                        failed();
+                        return;
+                    }
+                }
+                closed?.Invoke();
+            };
+            // Erst jetzt: Ein schon beendetes Programm meldet sich genau hier, und dann muss jemand zuhören
+            p.EnableRaisingEvents = true;
             return true;
         }
         catch (Exception e)
@@ -75,6 +111,20 @@ static class UiLauncher
             Native.SetForegroundWindow(h);
         }
         catch (Exception e) { Log.Write("Oberfläche nach vorn: " + e.Message); }
+    }
+
+    /// <summary>Fenster bitten, sich zu schließen. false = es ist noch offen.</summary>
+    static bool AskToClose()
+    {
+        if (child is not { } p) return true;
+        try
+        {
+            // Noch kein Fenster (gerade erst gestartet): nichts, was fragen könnte
+            if (!p.HasExited && p.CloseMainWindow() && !p.WaitForExit(1500)) return false;
+        }
+        catch (Exception e) { Log.Write("Oberfläche schließen: " + e.Message); }
+        Close();
+        return true;
     }
 
     /// <summary>Oberfläche schließen (beim Beenden und vor einem Update – Windows sperrt laufende Programmdateien).</summary>
@@ -195,7 +245,7 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
             _ => "idle",
         };
         var mic = s.MicrophoneId.Length == 0 ? "" : s.MicrophoneName.Length > 0 ? s.MicrophoneName : s.MicrophoneId;
-        return new UiStatus(state, s.HotkeyLabel(), mic, problems, s.Engine.Label());
+        return new UiStatus(state, s.HotkeyLabel(), mic, problems, s.Engine.Label()) { Page = UiLauncher.TakePage() };
     }
 
     // Wie der Dateibeobachter danach vorladen – der sieht nach diesem Einlesen keine Änderung mehr
@@ -292,7 +342,7 @@ sealed class WinUiHost(SettingsStore store, ISecretStore secrets, DictationContr
         {
             await Task.Delay(700);
             UiLauncher.Close();
-            TrayApp.Instance?.ExitThread();
+            TrayApp.Instance?.Quit("Update auf " + latest);
         }, null);
     }
 

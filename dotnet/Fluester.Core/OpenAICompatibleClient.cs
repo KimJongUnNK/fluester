@@ -79,6 +79,7 @@ public sealed class OpenAICompatibleClient(string baseUrl, string? apiKey, TimeS
     void Authorize(HttpRequestMessage req)
     {
         if (string.IsNullOrEmpty(ApiKey)) return;
+        if (ApiKey.Any(c => c is <= ' ' or > '~')) throw new FluesterException("API-Schlüssel enthält ungültige Zeichen – bitte neu einfügen");
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ApiKey);
         if (IsAnthropic)
         {

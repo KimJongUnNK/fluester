@@ -40,19 +40,21 @@ public sealed class DictationService(ISecretStore secrets)
     /// <summary>Snippets → Regeln → (Sprachmodell) → Regeln. Liefert Text und ggf. eine Warnung (KI ausgefallen).</summary>
     public async Task<(string Text, string? Warning)> CleanTextAsync(string raw, WritingStyle style, string appName, Settings s, CancellationToken ct = default)
     {
-        var (expanded, whole) = Vocabulary.ExpandSnippets(raw, s.Snippets);
-        if (whole) return (expanded, null);
+        var inserted = new Dictionary<char, string>();
+        var (marked, whole) = Vocabulary.ExpandSnippets(raw, s.Snippets, inserted);
+        if (whole) return (marked, null);
         var options = CleanupOptions.From(s, style);
-        if (s.Cleanup == CleanupChoice.Rules || style == WritingStyle.Raw)
-            return (TextPipeline.RuleBased(expanded, options, s.Dictionary), null);
+        string ByRules() => Vocabulary.FillIn(TextPipeline.RuleBased(marked, options, s.Dictionary), inserted);
+        if (s.Cleanup == CleanupChoice.Rules || style == WritingStyle.Raw) return (ByRules(), null);
 
-        var pre = TextPipeline.Preprocess(expanded, options);
+        var pre = TextPipeline.Preprocess(Vocabulary.FillIn(marked, inserted), options);
+        if (pre.Length == 0) return ("", null);   // nur „Ähm“ – dafür kein Modell fragen
         try
         {
             var system = Prompts.CleanupSystem(style, appName, s.LanguageName, s.Dictionary, s.ApplySelfCorrections, s.FormatLists);
             var output = await ChatAsync(s.CloudChat, system, Prompts.CleanupUser(pre), TimeSpan.FromSeconds(12), ct);
             var clean = Prompts.Sanitize(output, pre);
-            if (clean == null) return (TextPipeline.RuleBased(expanded, options, s.Dictionary), "KI-Antwort verworfen – Regeln genutzt");
+            if (clean == null) return (ByRules(), "KI-Antwort verworfen – Regeln genutzt");
             return (TextPipeline.FinalizeText(clean, options, s.Dictionary), null);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -62,7 +64,7 @@ public sealed class DictationService(ISecretStore secrets)
         catch (Exception e)
         {
             Log.Write("Bereinigung: " + e.Message);
-            return (TextPipeline.RuleBased(expanded, options, s.Dictionary), "KI nicht erreichbar – Regeln genutzt: " + e.Message);
+            return (ByRules(), "KI nicht erreichbar – Regeln genutzt: " + e.Message);
         }
     }
 
@@ -76,6 +78,7 @@ public sealed class DictationService(ISecretStore secrets)
 
     async Task<string> ChatAsync(ApiConfig cfg, string system, string user, TimeSpan timeout, CancellationToken ct)
     {
+        cfg = cfg.Filled(transcription: false);
         var preset = ProviderPreset.ById(cfg.ProviderId);
         var key = secrets.Get(cfg.ProviderId);
         if (preset.NeedsKey && string.IsNullOrEmpty(key))

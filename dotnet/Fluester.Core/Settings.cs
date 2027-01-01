@@ -118,6 +118,15 @@ public sealed class ApiConfig
 
     public ApiConfig() { }
     public ApiConfig(string providerId, string baseUrl, string model) { ProviderId = providerId; BaseUrl = baseUrl; Model = model; }
+
+    /// <summary>Leere Felder mit der Vorlage des Anbieters füllen – ein geleertes Feld „Modell“ soll das Diktat nicht lahmlegen.</summary>
+    public ApiConfig Filled(bool transcription)
+    {
+        var p = ProviderPreset.ById(ProviderId);
+        if (p.Id != ProviderId) return this;
+        return new ApiConfig(ProviderId, string.IsNullOrWhiteSpace(BaseUrl) ? p.BaseUrl : BaseUrl,
+            string.IsNullOrWhiteSpace(Model) ? (transcription ? p.TranscriptionModel : p.ChatModel) : Model);
+    }
 }
 
 /// <summary>Lokales Whisper-Modell (ggml-Format von whisper.cpp).</summary>

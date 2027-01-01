@@ -13,7 +13,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     section(ui, &p, "Neuer Eintrag");
     card(ui, &p, |ui| {
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(egui::TextEdit::singleline(&mut ctx.ui.new_term).hint_text("So schreiben, z. B. „Beeni“").desired_width(220.0));
             ui.add(egui::TextEdit::singleline(&mut ctx.ui.new_sounds).hint_text("klingt wie … (optional, mit Komma)").desired_width(260.0));
             let ready = !ctx.ui.new_term.trim().is_empty();

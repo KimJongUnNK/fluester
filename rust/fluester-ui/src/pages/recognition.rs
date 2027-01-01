@@ -123,7 +123,7 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
                         }
                         if ui.button(RichText::new("Löschen").color(theme::BAD)).clicked() {
                             ctx.ui.confirm_delete = None;
-                            delete_model(ctx.os, dir.join(m.file));
+                            delete_model(ctx, m, dir.join(m.file), true);
                         }
                         ui.label(RichText::new("Aktives Modell löschen?").color(theme::BAD));
                     } else if installed {
@@ -131,7 +131,7 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
                             if selected == m.id {
                                 ctx.ui.confirm_delete = Some(m.id);
                             } else {
-                                delete_model(ctx.os, dir.join(m.file));
+                                delete_model(ctx, m, dir.join(m.file), false);
                             }
                         }
                         if selected == m.id {
@@ -140,9 +140,6 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
                             select = Some(m.id);
                         }
                     } else {
-                        if let Some(Job::Failed(e)) = &job {
-                            ui.colored_label(theme::BAD, e);
-                        }
                         if ui.button("Laden").clicked() {
                             let slot: Shared<()> = Default::default();
                             let cancel = Arc::new(AtomicBool::new(false));
@@ -161,6 +158,12 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
                     }
                 }
             });
+            // Unter der Zeile: Daneben ist für „Server nicht erreichbar: …“ kein Platz, „Laden“ läge sonst außerhalb des Fensters
+            if let Some(Job::Failed(e)) = &job
+                && e != net::CANCELLED
+            {
+                widgets::callout(ui, &p, widgets::Callout::Error, e);
+            }
         }
     });
     if let Some(id) = select {
@@ -169,11 +172,21 @@ pub fn whisper(ui: &mut Ui, ctx: &mut Ctx) {
     widgets::note(ui, &p, &format!("Ordner: {}", dir.display()));
 }
 
-/// Modell löschen: erst die App das Modell entladen lassen (sonst ist die Datei unter Windows gesperrt), dann weg damit.
-fn delete_model(os: crate::platform::Os, file: std::path::PathBuf) {
+/// Modell löschen. Das aktive (oder gesperrte) muss die App vorher entladen; ein anderes nicht – sonst wäre das nächste Diktat langsam.
+fn delete_model(ctx: &mut Ctx, m: &'static WhisperModel, file: std::path::PathBuf, active: bool) {
+    let os = ctx.os;
+    let slot: Shared<()> = Default::default();
+    ctx.ui.downloads.jobs.insert(m.id, (slot.clone(), Default::default()));
     std::thread::spawn(move || {
+        if !active && std::fs::remove_file(&file).is_ok() {
+            return;
+        }
         let _ = crate::ipc::request(os, "unload-model", serde_json::json!({}));
-        let _ = std::fs::remove_file(&file);
+        if let Err(e) = std::fs::remove_file(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            *slot.lock().unwrap() = Job::Failed(format!("Löschen fehlgeschlagen: {e}"));
+        }
     });
 }
 

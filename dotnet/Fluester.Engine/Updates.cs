@@ -57,6 +57,16 @@ public static class Updates
         return null;
     }
 
+    /// <summary>Beim Herunterladen zählt Stillstand, nicht die Dauer: Langsames Internet darf lange brauchen, eine tote Verbindung nicht ewig hängen.</summary>
+    public static async Task<int> ReadAsync(Stream src, byte[] buffer, CancellationToken ct, TimeSpan? limit = null)
+    {
+        using var stall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        stall.CancelAfter(limit ?? TimeSpan.FromSeconds(45));
+        try { return await src.ReadAsync(buffer, stall.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { throw new FluesterException("Download steht still – Internetverbindung prüfen und erneut versuchen"); }
+        catch (Exception e) when (e is IOException or HttpRequestException) { throw new FluesterException("Verbindung beim Herunterladen abgebrochen – bitte erneut versuchen"); }
+    }
+
     static HttpClient Client(TimeSpan timeout)
     {
         var http = new HttpClient { Timeout = timeout };
@@ -95,7 +105,7 @@ public static class Updates
             var buf = new byte[1 << 16];
             long done = 0;
             int n;
-            while ((n = await src.ReadAsync(buf, ct)) > 0)
+            while ((n = await ReadAsync(src, buf, ct)) > 0)
             {
                 await dst.WriteAsync(buf.AsMemory(0, n), ct);
                 done += n;

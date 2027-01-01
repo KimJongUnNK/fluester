@@ -46,12 +46,12 @@ Du hältst **Strg rechts**, sprichst und lässt los. Der Text landet sauber form
 
 Beim ersten Start öffnet sich die Einrichtung:
 
-1. **Mikrofon:** Steht dort „gesperrt“, auf **Datenschutz öffnen** klicken und **„Desktop-Apps den Zugriff auf das Mikrofon erlauben“** einschalten.
+1. **Mikrofon:** Steht dort **„Fehlt“**, auf **Öffnen** klicken und **„Desktop-Apps den Zugriff auf das Mikrofon erlauben“** einschalten.
 2. **Diktat-Taste:** **Strg rechts** ist voreingestellt und stört beim Tippen am wenigsten.
 3. **Erkennung:** Bei **Large v3 Turbo** auf **Laden** klicken. Das sind 547 MB und passiert nur einmal. Hast du einen älteren PC ohne eigene Grafikkarte, nimm **Small**.
 4. **Ausprobieren:** Ins Feld klicken, **Strg rechts halten**, sprechen, loslassen. Dann auf **„Los geht's“** klicken.
 
-Flüster startet ab jetzt mit Windows. Das lässt sich unter **Einstellungen › Allgemein › „Mit Windows starten“** ändern.
+Flüster startet ab jetzt mit Windows. Das lässt sich unter **Einstellungen › Allgemein › „Bei Anmeldung starten“** ändern.
 
 ---
 
@@ -72,7 +72,7 @@ Während du sprichst, zeigt unten in der Bildschirmmitte eine schwarze **Leiste*
 
 ### Erkennung
 Zu finden unter **Einstellungen › Erkennung**:
-- **Whisper lokal:** kostenlos, offline, versteht auch Deutsch-Englisch-Mix. Mit **„Grafikkarte nutzen (Vulkan)“** rechnet die Grafikkarte, egal ob NVIDIA, AMD oder Intel. Fehlt eine passende Karte, nimmt Flüster automatisch den Prozessor.
+- **Whisper lokal:** kostenlos, offline, versteht auch Deutsch-Englisch-Mix. Mit **„Grafikkarte nutzen“** rechnet die Grafikkarte, egal ob NVIDIA, AMD oder Intel. Fehlt eine passende Karte, nimmt Flüster automatisch den Prozessor.
 - **Cloud (Groq/OpenAI):** am schnellsten. Den Groq-Schlüssel gibt es kostenlos auf [console.groq.com/keys](https://console.groq.com/keys).
 
 ### KI-Bereinigung
@@ -90,13 +90,13 @@ Das funktioniert genau wie auf dem Mac:
 
 ## Aktualisieren und entfernen
 
-**Aktualisieren:** in Flüster **Einstellungen › Über › Nach Updates suchen › Jetzt aktualisieren**. Flüster lädt die neue Version, prüft sie, ersetzt den Programmordner an Ort und Stelle und startet neu – keine zweite Kopie. Oder den Installationsbefehl aus [Weg A](#weg-a-ein-befehl-empfohlen) nochmal ausführen. Einstellungen, Verlauf und Modelle bleiben erhalten.
+**Aktualisieren:** in Flüster **Einstellungen › Über › Nach Updates suchen › Jetzt installieren**. Flüster lädt die neue Version, prüft sie, ersetzt die Programmdateien an Ort und Stelle und startet neu – keine zweite Kopie. Eigene Dateien im selben Ordner bleiben liegen. Oder den Installationsbefehl aus [Weg A](#weg-a-ein-befehl-empfohlen) nochmal ausführen. Einstellungen, Verlauf und Modelle bleiben erhalten.
 
 **Entfernen:** **Einstellungen › Apps › Installierte Apps › Flüster › Deinstallieren**. Oder in PowerShell:
 ```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/KimJongUnNK/fluester/main/scripts/install.ps1))) -Uninstall
 ```
-Einstellungen und Verlauf liegen in `%APPDATA%\Fluester`, die Modelle in `%LOCALAPPDATA%\Fluester`. Diese Ordner kannst du danach von Hand löschen.
+Die Einstellungen liegen in `%APPDATA%\Fluester`, Verlauf und Modelle in `%LOCALAPPDATA%\Fluester`. Diese Ordner kannst du danach von Hand löschen.
 
 ---
 
@@ -109,13 +109,13 @@ Läuft das Programm **als Administrator** (zum Beispiel eine Admin-Eingabeauffor
 Manche Felder nehmen kein Strg+V an. Stell dann unter **Einstellungen › Allgemein › Einfügen** die Methode auf **„Tippen“**. Jedes Diktat liegt außerdem im **Verlauf**.
 
 **„Mikrofon gesperrt“.**
-Öffne **Windows-Einstellungen › Datenschutz und Sicherheit › Mikrofon** und schalte dort **„Desktop-Apps den Zugriff erlauben“** ein. Mit **Einstellungen › Allgemein › Mikrofon prüfen** testest du es.
+Öffne **Windows-Einstellungen › Datenschutz und Sicherheit › Mikrofon** und schalte dort **„Desktop-Apps den Zugriff erlauben“** ein. Mit **Einstellungen › Allgemein › Mikrofon testen** prüfst du es.
 
 **Falsches Mikrofon.**
-Wähl unter **Einstellungen › Allgemein › Mikrofon** den richtigen **Eingang**. Steckst du ein USB-Mikro an einen anderen Port oder Hub (Windows nennt es dann z. B. „2- Yeti“), erkennt Flüster es wieder. „Standard“ folgt dem Eingang unter **Windows-Einstellungen › System › Sound**.
+Wähl unter **Einstellungen › Allgemein › Mikrofon** den richtigen **Eingang**. Steckst du ein USB-Mikro an einen anderen Port oder Hub (Windows nennt es dann z. B. „2- Yeti“), erkennt Flüster es wieder. „Systemstandard“ folgt dem Eingang unter **Windows-Einstellungen › System › Sound**.
 
 **Die Erkennung ist langsam.**
-Prüf unter **Einstellungen › Erkennung**, ob „Grafikkarte nutzen“ an ist. Dort steht auch, ob gerade die Grafikkarte oder der Prozessor rechnet. Ohne Grafikkarte nimmst du das Modell **Small**, oder du schaltest auf **Groq**.
+Prüf unter **Einstellungen › Erkennung**, ob „Grafikkarte nutzen“ an ist. Ob wirklich die Grafikkarte rechnet, steht im [Protokoll](#protokoll) hinter „Whisper geladen“: `Vulkan` ist die Grafikkarte, `Cpu` der Prozessor. Ohne Grafikkarte nimmst du das Modell **Small**, oder du schaltest auf **Groq**.
 
 **Die Feststelltaste schaltet trotzdem um.**
 Das sollte sie nicht, Flüster schluckt die Taste. Passiert es trotzdem, nimm eine andere Taste, zum Beispiel Strg rechts.
@@ -123,8 +123,8 @@ Das sollte sie nicht, Flüster schluckt die Taste. Passiert es trotzdem, nimm ei
 **Der Virenscanner meldet Flüster.**
 Flüster liest die Tastatur systemweit, damit die Diktat-Taste überall funktioniert. Manche Scanner schlagen deshalb vorsorglich an. Der komplette Quellcode liegt in diesem Repo, und jede Version wird automatisch auf GitHub gebaut.
 
-**Etwas anderes geht nicht.**
-Unter **Einstellungen › Über Flüster › Protokoll öffnen** siehst du die letzten Meldungen. Schick sie in einem [Issue](https://github.com/KimJongUnNK/fluester/issues) mit.
+<a name="protokoll"></a>**Etwas anderes geht nicht.**
+Drück **Win + R**, gib `%LOCALAPPDATA%\Fluester\fluester.log` ein und bestätige mit Enter. Schick die letzten Zeilen in einem [Issue](https://github.com/KimJongUnNK/fluester/issues) mit.
 
 ---
 
@@ -132,7 +132,7 @@ Unter **Einstellungen › Über Flüster › Protokoll öffnen** siehst du die l
 
 - Mit **Whisper lokal** und **Regeln** oder **Ollama** verlassen weder Ton noch Text deinen PC.
 - API-Schlüssel sind mit Windows-DPAPI verschlüsselt, nur dein Windows-Konto kann sie lesen.
-- Verlauf und Einstellungen liegen nur lokal in `%APPDATA%\Fluester`.
+- Einstellungen liegen nur lokal in `%APPDATA%\Fluester`, der Verlauf in `%LOCALAPPDATA%\Fluester`.
 - Kein Konto, kein Tracking.
 
 ---
@@ -162,6 +162,6 @@ Die CI prüft jede Version automatisch auf Windows:
 - Einfügen per Strg+V und per Tippen in ein echtes Textfeld
 - DPAPI und Autostart
 - echte Spracherkennung mit Whisper
-- Installer
+- Installer und Update aus der App
 
-Von Hand auf einem echten Windows-PC wurde Version 1.1 noch nicht getestet. Rückmeldungen in den [Issues](https://github.com/KimJongUnNK/fluester/issues) helfen.
+Rückmeldungen in den [Issues](https://github.com/KimJongUnNK/fluester/issues) helfen.

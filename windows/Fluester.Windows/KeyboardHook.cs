@@ -40,6 +40,15 @@ sealed class KeyboardHook : IDisposable
     SynchronizationContext? hookContext;
     readonly object gate = new();
     bool hotkeyDown, ctrlDown, winDown, comboUsedWin, shiftDown;
+    /// <summary>Jemand hat die gehaltene Taste per Programm gelöst (wir selbst vor Strg+V): Windows meldet sie dann als oben,
+    /// obwohl der Finger noch drauf ist – <see cref="ReleaseIfLost"/> darf daraus nichts schließen.</summary>
+    bool releasedByProgram;
+    int lostTicks;
+
+    /// <summary>Letzte echte Taste außer Umschalt, Strg, Alt, Win und der Diktat-Taste, und wann (Sekunden auf <see cref="Clock"/>).
+    /// Für den Abstand zwischen zwei Diktaten: nach Enter oder Leertaste braucht es keinen.</summary>
+    public static uint LastTypedKey { get; private set; }
+    public static double LastTypedAt { get; private set; } = -1;
     Action<uint, string>? capture;
     uint captureVk;
 
@@ -109,7 +118,10 @@ sealed class KeyboardHook : IDisposable
         bool up = msg is WM_KEYUP or WM_SYSKEYUP;
         // Eigene Eingaben (Einfügen, Tippen) nie auswerten
         if (k.dwExtraInfo == FluesterTag || ((k.flags & LLKHF_INJECTED) != 0 && !AcceptInjected))
+        {
+            if (up && (IsCtrl(k.vkCode) || IsWin(k.vkCode) || k.vkCode is VK_LMENU or VK_RMENU)) releasedByProgram = true;
             return CallNextHookEx(hook, nCode, wParam, lParam);
+        }
         try
         {
             if (Capturing(k, down, up)) return (IntPtr)1;
@@ -204,6 +216,7 @@ sealed class KeyboardHook : IDisposable
                 if (!hotkeyDown && ctrlDown && winDown)
                 {
                     hotkeyDown = true;
+                    releasedByProgram = false;
                     comboUsedWin = true;
                     bool cmd = shiftDown && IsDown(VK_SHIFT);
                     var at = Clock.Elapsed.TotalSeconds;
@@ -229,6 +242,7 @@ sealed class KeyboardHook : IDisposable
             if (down && !hotkeyDown)
             {
                 hotkeyDown = true;
+                releasedByProgram = false;
                 bool cmd = shiftDown && IsDown(VK_SHIFT);
                 var at = Clock.Elapsed.TotalSeconds;
                 Post(() => Pressed?.Invoke(cmd, at));
@@ -266,8 +280,38 @@ sealed class KeyboardHook : IDisposable
         }
 
         if (down && hotkeyDown) Post(() => OtherKey?.Invoke());
+        if (down && !IsCtrl(vk) && !IsWin(vk) && vk is not (VK_LMENU or VK_RMENU))
+        {
+            LastTypedKey = vk;
+            LastTypedAt = Clock.Elapsed.TotalSeconds;
+        }
         return false;
     }
+
+    /// <summary>Regelmäßig vom UI-Thread: Gilt die Diktat-Taste als gehalten, ist aber längst oben, kam ihr Loslassen nicht an –
+    /// auf dem Sperrbildschirm (Win+L), bei der UAC-Abfrage oder über einem Admin-Fenster sieht der Hook keine Tasten. Ohne das
+    /// liefe die Aufnahme weiter und das nächste Drücken bliebe ohne Wirkung. true = Taste gilt jetzt als losgelassen.</summary>
+    public bool ReleaseIfLost()
+    {
+        lock (gate)
+        {
+            if (!hotkeyDown || releasedByProgram || HeldKeyIsDown() != false) { lostTicks = 0; return false; }
+            // Direkt beim Drücken kennt Windows die Taste noch nicht als unten – erst mehrmals hintereinander zählt
+            if (++lostTicks < 4) return false;
+            lostTicks = 0;
+            hotkeyDown = ctrlDown = winDown = comboUsedWin = shiftDown = false;
+            return true;
+        }
+    }
+
+    /// <summary>Ist die Diktat-Taste laut Windows unten? null = nicht feststellbar (geschluckte Tasten kennt Windows nicht).</summary>
+    bool? HeldKeyIsDown() => Choice switch
+    {
+        HotkeyChoice.RightCtrl => IsDown(VK_RCONTROL),
+        HotkeyChoice.CtrlWin => IsDown(VK_CONTROL) && (IsDown(VK_LWIN) || IsDown(VK_RWIN)),
+        HotkeyChoice.Custom when IsCtrl(CustomVk) || IsWin(CustomVk) || CustomVk == VK_LMENU => IsDown((ushort)CustomVk),
+        _ => null,
+    };
 
     bool IsHotkey(uint vk, uint scan) => Choice switch
     {
@@ -283,6 +327,6 @@ sealed class KeyboardHook : IDisposable
     /// <summary>Nach Wechsel der Taste oder Fokusverlust: Zustand zurücksetzen.</summary>
     public void Reset()
     {
-        lock (gate) hotkeyDown = ctrlDown = winDown = comboUsedWin = shiftDown = false;
+        lock (gate) hotkeyDown = ctrlDown = winDown = comboUsedWin = shiftDown = releasedByProgram = false;
     }
 }

@@ -448,7 +448,7 @@ sealed class SettingsForm : Form
                 await Updater.DownloadAndStartAsync(newer, progress);
                 status.Text = "Installiere – Flüster startet gleich neu …";
                 await Task.Delay(400);
-                TrayApp.Instance?.ExitThread();
+                TrayApp.Instance?.Quit("Update");
             }
             catch (Exception e)
             {

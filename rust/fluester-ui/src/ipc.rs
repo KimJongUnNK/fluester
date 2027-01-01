@@ -18,7 +18,9 @@ pub fn timeout_for(cmd: &str) -> Duration {
     match cmd {
         "capture-key" => Duration::from_secs(15),
         "try-cleanup" => Duration::from_secs(60),
-        "install-update" => Duration::from_secs(120),
+        // Lädt ~75 MB: Langsames Internet darf dauern, bei Stillstand meldet sich die App selbst
+        "install-update" => Duration::from_secs(60 * 60),
+        "check-update" => Duration::from_secs(15),
         "mic-test" => Duration::from_secs(12),
         _ => TIMEOUT,
     }
@@ -28,9 +30,11 @@ pub fn timeout_for(cmd: &str) -> Duration {
 pub enum Error {
     /// Keine App am anderen Ende (Socket/Pipe fehlt oder niemand hört zu).
     NotRunning,
+    /// Die App hat sich in der erlaubten Zeit nicht gemeldet.
+    Timeout,
     /// Die App kennt den Befehl nicht (ältere Version).
     Unknown,
-    /// Zeitüberschreitung oder kaputte Antwort.
+    /// Verbindung abgerissen oder kaputte Antwort.
     Broken(String),
     /// Die App meldet einen Fehler (Text für den Nutzer).
     Failed(String),
@@ -40,6 +44,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Error::NotRunning => f.write_str("Flüster läuft nicht – bitte die App starten"),
+            Error::Timeout => f.write_str("Keine Antwort von Flüster (Zeitüberschreitung)"),
             Error::Unknown => f.write_str("Bitte Flüster aktualisieren – diese Version kennt die Funktion noch nicht"),
             Error::Broken(e) => write!(f, "Keine Antwort von Flüster ({e})"),
             Error::Failed(e) => f.write_str(e),
@@ -182,7 +187,7 @@ pub fn request_at(addr: &Address, cmd: &str, args: Value, timeout: Duration) -> 
     });
     match rx.recv_timeout(timeout + Duration::from_millis(300)) {
         Ok(r) => decode(&r?),
-        Err(_) => Err(Error::Broken("Zeitüberschreitung".into())),
+        Err(_) => Err(Error::Timeout),
     }
 }
 
@@ -239,12 +244,14 @@ impl LinkState {
 pub struct Link {
     pub os: Os,
     state: Arc<Mutex<LinkState>>,
+    /// Seite, die die App gezeigt haben möchte
+    page: Arc<Mutex<Option<String>>>,
 }
 
 impl Link {
     /// Startet den Hintergrund-Thread (alle 1,5 s `status`, beim ersten Erfolg `hello`).
     pub fn start(os: Os, ui: &egui::Context) -> Link {
-        let link = Link { os, state: Arc::new(Mutex::new(LinkState::default())) };
+        let link = Link { os, state: Default::default(), page: Default::default() };
         let (l, ui) = (link.clone(), ui.clone());
         std::thread::spawn(move || {
             loop {
@@ -258,7 +265,7 @@ impl Link {
     /// Verbindung mit festem Stand, ohne Hintergrund-Thread.
     #[cfg(test)]
     pub fn fixed(os: Os, state: LinkState) -> Link {
-        Link { os, state: Arc::new(Mutex::new(state)) }
+        Link { os, state: Arc::new(Mutex::new(state)), page: Default::default() }
     }
 
     fn poll(&self, ui: &egui::Context) {
@@ -270,6 +277,9 @@ impl Link {
         match status {
             Ok(s) => {
                 next.running = Some(true);
+                if let Some(page) = s.get("page").and_then(Value::as_str) {
+                    *self.page.lock().unwrap() = Some(page.to_string());
+                }
                 next.status = Some(s);
                 if was.hello.is_none() || was.running != Some(true) {
                     next.hello = request_at(&addr, "hello", json!({"client": "fluester-ui", "version": env!("CARGO_PKG_VERSION")}), Duration::from_secs(2)).ok();
@@ -292,6 +302,11 @@ impl Link {
 
     pub fn get(&self) -> LinkState {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Gewünschte Seite abholen (einmal).
+    pub fn take_page(&self) -> Option<String> {
+        self.page.lock().unwrap().take()
     }
 
     pub fn running(&self) -> bool {
@@ -460,7 +475,7 @@ mod pipe_tests {
         assert_eq!(request_at(&Address::Pipe(name("fehlt")), "status", json!({}), t), Err(Error::NotRunning));
         let n = name("stumm");
         let h = serve(instance(&n), Duration::from_millis(900));
-        assert!(matches!(request_at(&Address::Pipe(n), "status", json!({}), t), Err(Error::Broken(_))));
+        assert_eq!(request_at(&Address::Pipe(n), "status", json!({}), t), Err(Error::Timeout));
         h.join().unwrap();
     }
 }

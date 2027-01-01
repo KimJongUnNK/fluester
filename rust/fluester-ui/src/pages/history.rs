@@ -41,7 +41,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
     });
 
     section(ui, &p, &format!("Diktate ({})", ctx.history.items.len()));
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add(egui::TextEdit::singleline(&mut ctx.ui.history_filter).hint_text("Suchen …").desired_width(260.0));
         if !ctx.history.items.is_empty() {
             if ctx.ui.confirm_clear {

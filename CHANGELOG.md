@@ -2,6 +2,22 @@
 
 Alle wichtigen Änderungen an Flüster. Versionen folgen [Semantic Versioning](https://semver.org/lang/de/).
 
+## [1.6.2] – 2027-01-01
+
+Zweite große Fehlersuche für Windows. Für macOS gibt es auch diese Version nicht – dort bitte bei der installierten bleiben, bis die nächste erscheint.
+
+- **Kein Diktat geht mehr verloren (Windows):** Ein zweites Diktat, während das erste noch geschrieben wird, kommt jetzt an statt zu verschwinden. Sperrt man den PC beim Sprechen oder geht er in den Ruhezustand, endet die Aufnahme sauber und der Text liegt in der Zwischenablage.
+- **Hängende Diktat-Taste (Windows):** Ging das Loslassen verloren (Win+L, Admin-Fenster, UAC-Abfrage), lief die Aufnahme weiter und der nächste Tastendruck tat nichts. Flüster merkt das jetzt selbst.
+- **Zwischenablage (Windows):** Diktate landen nicht mehr im Zwischenablage-Verlauf, und Kennzeichen von Passwortmanagern bleiben beim Zurücklegen erhalten. Zeilenumbrüche kommen auch in einfachen Textfeldern an.
+- **Text:** Weniger verschluckte Wörter: doppelte Wörter, die gewollt sind („die, die“), Selbstkorrekturen und „streich das“ greifen vorsichtiger. Links, „3 Komma 5“ und Abkürzungen bleiben heil. Nach einem entfernten „Ähm“ beginnt der Satz groß, ein einzelnes „Ähm“ fügt nichts mehr ein.
+- **Textbausteine** funktionieren jetzt auch mitten im Satz und werden von der KI nicht mehr umgeschrieben.
+- **Leise Mikrofone:** Leises Sprechen wird nicht mehr als Stille verworfen.
+- **Einstellungen, Schlüssel, Verlauf:** Ist eine Datei beim Start gesperrt (Virenscanner, Cloud-Abgleich), überschreibt Flüster sie nicht mehr mit Standardwerten. Ein eingefügter API-Schlüssel wird auch gespeichert, wenn man direkt die Seite wechselt. Leere Felder beim Anbieter nehmen den Standard statt einer Fehlermeldung.
+- **Modelle laden:** Schließt man das Fenster während des Ladens, fragt Flüster nach. Stehende Downloads enden mit einer klaren Meldung. „Laden“ bleibt auch bei langen Fehlermeldungen sichtbar.
+- **Oberfläche:** Öffnet vollständig auf dem Bildschirm, mit eigenem Symbol. Nichts überlappt mehr bei schmalem Fenster. Startet sie nicht, öffnet sich das einfache Fenster. Verbindungen nutzen die Zertifikate von Windows (Firmennetz, Virenscanner).
+- **Update (Windows):** Ersetzt nur noch Flüsters eigene Dateien. Wer die ZIP in einen Ordner mit anderen Dateien entpackt hatte, verlor diese beim Update. Ist eine Datei gesperrt, bleibt die alte Version vollständig erhalten, und Flüster sagt Bescheid.
+- **Start mit Windows:** Ein verschwundener Autostart-Eintrag wird wiederhergestellt. Im Protokoll steht jetzt, warum Flüster beendet wurde.
+
 ## [1.6.1] – 2026-12-25
 
 Fehlerbehebungen für Windows. Für macOS gibt es diese Version nicht – dort bitte bei der installierten bleiben, bis die nächste erscheint.

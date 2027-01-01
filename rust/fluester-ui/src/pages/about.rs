@@ -31,7 +31,7 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         row(ui, &p, "Updates", "Ersetzt die installierte Version, Einstellungen bleiben.", |ui| {
             if matches!(install, Job::Running(_)) {
                 ui.add(egui::Spinner::new());
-                ui.label("Wird installiert …");
+                ui.label("Lädt und installiert …");
                 return;
             }
             if let Job::Done(v) = &update
@@ -83,7 +83,8 @@ pub fn show(ui: &mut Ui, ctx: &mut Ctx) {
         }
         divider(ui, &p);
         row(ui, &p, "Einstellungen", "", |ui| {
-            ui.label(RichText::new(ctx.store.path().display().to_string()).small());
+            let path = ctx.store.path().display().to_string();
+            ui.add(egui::Label::new(RichText::new(&path).small()).truncate()).on_hover_text(path);
         });
         divider(ui, &p);
         row(ui, &p, "Links", "", |ui| {

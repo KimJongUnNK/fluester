@@ -113,6 +113,10 @@ static partial class Native
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static extern bool SetForegroundWindow(IntPtr hWnd);
+    /// <summary>Jeder Prozess darf als Nächstes ein Fenster nach vorn holen.</summary>
+    public const int ASFW_ANY = -1;
+    [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int processId);
 
     [StructLayout(LayoutKind.Sequential)]
     public struct GUITHREADINFO
@@ -189,7 +193,7 @@ static partial class Native
     public const int WS_EX_LAYERED = 0x80000, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80, WS_EX_TOPMOST = 0x8, WS_EX_NOACTIVATE = 0x08000000;
     public const int ULW_ALPHA = 2;
     public const int GWL_EXSTYLE = -20;
-    public const int WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3, WM_LBUTTONUP = 0x0202, WM_SETCURSOR = 0x20, WM_MOUSEMOVE = 0x0200, WM_MOUSELEAVE = 0x02A3;
+    public const int WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_LBUTTONDBLCLK = 0x0203, WM_DISPLAYCHANGE = 0x7E, WM_SETTINGCHANGE = 0x1A, WM_SETCURSOR = 0x20, WM_MOUSEMOVE = 0x0200, WM_MOUSELEAVE = 0x02A3;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int nIndex);

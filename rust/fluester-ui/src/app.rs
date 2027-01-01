@@ -102,6 +102,12 @@ pub struct App {
     dark: Option<bool>,
     /// Stand von `store.saves`, für den die App schon `reload-settings` bekommen hat
     told_saves: u64,
+    /// Zuletzt gezeigte Seite – beim Wechsel werden eingetippte Schlüssel gesichert
+    shown: Option<Page>,
+    /// Fenster sollte zugehen, aber ein Modell lädt noch: nachfragen
+    ask_close: bool,
+    /// „Trotzdem schließen“ gewählt
+    close_anyway: bool,
     /// Erstes Bild gezeichnet → Fenster nach vorn (auf dem Mac startet die App uns als nackte Binärdatei)
     focused: bool,
 }
@@ -128,9 +134,13 @@ impl App {
         let palette = Palette::for_os(dark, os);
         theme::apply(&cc.egui_ctx, palette);
         crate::native::style_window(cc, os, &palette);
+        crate::native::place_window(cc);
         App {
             mode,
             told_saves: 0,
+            shown: None,
+            ask_close: false,
+            close_anyway: false,
             focused: false,
             ctx: Ctx {
                 os,
@@ -225,6 +235,20 @@ impl eframe::App for App {
             theme::apply(&ctx, self.ctx.palette);
             crate::native::style_window(frame, self.ctx.os, &self.ctx.palette);
         }
+        self.draw(ui);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Schlüssel eingefügt und das Fenster gleich geschlossen: Das Feld hat den Fokus nie verloren
+        pages::provider::save_keys(&mut self.ctx);
+        self.ctx.store.flush();
+        self.ctx.ui.downloads.stop();
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
         if self.ctx.store.tick() {
             ctx.request_repaint();
         }
@@ -243,17 +267,30 @@ impl eframe::App for App {
             crate::ipc::fire(self.ctx.os, "reload-settings", serde_json::json!({}));
         }
 
+        self.confirm_close(&ctx);
+
         let p = self.ctx.palette;
+        // Tray-Menü › „Ganzen Verlauf zeigen“, während das Fenster schon offen ist
+        if let Mode::Settings(current) = &mut self.mode
+            && let Some(wanted) = self.ctx.link.take_page().as_deref().and_then(Page::from_id)
+        {
+            *current = wanted;
+        }
         if let Mode::Onboarding(o) = &mut self.mode {
             o.ui(ui, &mut self.ctx);
             return;
+        }
+        // Die Seite von vor dem Klick in die Seitenleiste noch einmal zeichnen: Erst dabei merken ihre Felder, dass sie den Fokus
+        // verloren haben, und speichern (API-Schlüssel, leeres Modell)
+        let Mode::Settings(page) = self.mode else { return };
+        if self.shown.replace(page).is_some_and(|before| before != page) {
+            pages::provider::save_keys(&mut self.ctx);
         }
         egui::Panel::left("seitenleiste")
             .resizable(false)
             .exact_size(220.0)
             .frame(Frame::new().fill(p.sidebar).inner_margin(Margin::symmetric(10, 6)))
             .show(ui, |ui| self.sidebar(ui));
-        let Mode::Settings(page) = self.mode else { return };
         egui::CentralPanel::default()
             .frame(Frame::new().fill(p.window).inner_margin(Margin::symmetric(32, 22)))
             .show(ui, |ui| {
@@ -272,13 +309,33 @@ impl eframe::App for App {
             });
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
-        // Schlüssel eingefügt und das Fenster gleich geschlossen: Das Feld hat den Fokus nie verloren
-        for editor in [&mut self.ctx.ui.speech_editor, &mut self.ctx.ui.chat_editor] {
-            let _ = editor.save_key(&self.ctx.secrets);
+    /// Schließen, während ein Modell lädt (547 MB bis 1,6 GB): nachfragen, statt den Download still wegzuwerfen.
+    fn confirm_close(&mut self, ctx: &egui::Context) {
+        let loading = self.ctx.ui.downloads.running();
+        if loading.is_some() && !self.close_anyway && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ask_close = true;
         }
-        self.ctx.store.flush();
-        self.ctx.ui.downloads.stop();
+        let Some(done) = loading.filter(|_| self.ask_close && !self.close_anyway) else {
+            self.ask_close = false;
+            return;
+        };
+        egui::Modal::new(egui::Id::unique("schliessen")).show(ctx, |ui| {
+            ui.set_width(330.0);
+            ui.label(RichText::new("Das Modell lädt noch").size(17.0).bold());
+            ui.add_space(4.0);
+            ui.label(format!("{:.0} % sind da. Schließt du das Fenster jetzt, bricht der Download ab und beginnt beim nächsten Mal von vorn.", done * 100.0));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if crate::widgets::primary(ui, "Weiter laden").clicked() {
+                    self.ask_close = false;
+                }
+                if ui.button("Trotzdem schließen").clicked() {
+                    self.close_anyway = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+        });
     }
 }
 
@@ -392,6 +449,193 @@ mod tests {
         draw(&egui, &mut o, &mut ctx, 1.6, vec![]);
         let t = draw(&egui, &mut o, &mut ctx, 1.7, vec![]);
         assert!(headline(&t, "Ins Feld klicken, Taste halten und sprechen.").is_some_and(|y| y > 0.0 && (y - before).abs() < 5.0), "{t:?}");
+    }
+
+    /// Ganzes Fenster mit Seitenleiste, bedient wie mit Maus und Tastatur.
+    struct Window {
+        egui: egui::Context,
+        app: App,
+        size: Vec2,
+        time: f64,
+        closing: bool,
+        commands: Vec<egui::ViewportCommand>,
+    }
+
+    #[derive(Debug)]
+    struct Seen {
+        text: String,
+        rect: egui::Rect,
+        rows: Vec<egui::Rect>,
+        clip: egui::Rect,
+    }
+
+    impl Window {
+        fn open(name: &str, settings: &str, page: Page, width: f32) -> Window {
+            let (egui, ctx) = setup(name, settings);
+            let app = App { mode: Mode::Settings(page), ctx, dark: None, told_saves: 0, shown: None, ask_close: false, close_anyway: false, focused: true };
+            let mut w = Window { egui, app, size: Vec2::new(width, 3000.0), time: 0.0, closing: false, commands: Vec::new() };
+            w.frame(vec![]);
+            w
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> Vec<Seen> {
+            self.time += 0.1;
+            let mut input = input(self.time, events);
+            input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, self.size));
+            if std::mem::take(&mut self.closing) {
+                input.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+            }
+            let mut out = self.egui.run_ui(input, |ui| self.app.draw(ui));
+            self.commands = out.viewport_output.remove(&egui::ViewportId::ROOT).map(|v| v.commands).unwrap_or_default();
+            fn walk(s: &egui::Shape, clip: egui::Rect, out: &mut Vec<Seen>) {
+                match s {
+                    egui::Shape::Text(t) => out.push(Seen {
+                        text: t.galley.text().to_string(),
+                        rect: t.galley.rect.translate(t.pos.to_vec2()),
+                        // Ab dem ersten Zeichen: In umbrechenden Zeilen gehört der Einzug davor mit zur Zeile
+                        rows: t.galley.rows.iter().filter(|r| !r.glyphs.is_empty()).map(|r| {
+                            let mut rect = r.rect().translate(t.pos.to_vec2());
+                            rect.min.x += r.glyphs[0].pos.x;
+                            rect
+                        }).collect(),
+                        clip,
+                    }),
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                    _ => {}
+                }
+            }
+            let mut seen = Vec::new();
+            out.shapes.iter().for_each(|s| walk(&s.shape, s.clip_rect, &mut seen));
+            out.textures_delta.clear();
+            seen
+        }
+
+        fn at(&mut self, text: &str) -> egui::Pos2 {
+            let seen = self.frame(vec![]);
+            seen.iter().find(|s| s.text == text).unwrap_or_else(|| panic!("„{text}“ fehlt in {seen:?}")).rect.center()
+        }
+
+        fn click(&mut self, pos: egui::Pos2) {
+            let press = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![press(true)]);
+            self.frame(vec![press(false)]);
+            self.frame(vec![]);
+        }
+
+        fn download(&mut self, job: crate::net::Job<()>) {
+            self.app.ctx.ui.downloads.jobs.insert("turbo-q5", (std::sync::Arc::new(std::sync::Mutex::new(job)), Default::default()));
+        }
+
+        /// Texte, die rechts oder links abgeschnitten sind oder übereinander liegen.
+        fn flaws(&mut self) -> Vec<String> {
+            self.frame(vec![]);
+            let seen: Vec<Seen> = self.frame(vec![]).into_iter().filter(|s| !s.text.trim().is_empty()).collect();
+            let mut flaws = Vec::new();
+            for (i, a) in seen.iter().enumerate() {
+                if a.rows.iter().any(|r| r.left() < a.clip.left() - 2.0 || r.right() > a.clip.right() + 2.0) {
+                    flaws.push(format!("abgeschnitten: {:?}", a.text));
+                }
+                for b in &seen[i + 1..] {
+                    let touch = |x: &egui::Rect, y: &egui::Rect| x.intersect(*y).width() > 3.0 && x.intersect(*y).height() > 4.0;
+                    if a.rows.iter().any(|x| b.rows.iter().any(|y| touch(x, y))) {
+                        flaws.push(format!("übereinander: {:?} | {:?}", a.text, b.text));
+                    }
+                }
+            }
+            flaws
+        }
+    }
+
+    const CLOUD: &str = r#"{ "engine": "cloud", "cloudTranscription": { "providerId": "groq", "baseUrl": "https://api.groq.com/openai/v1", "model": "whisper-large-v3-turbo" } }"#;
+
+    #[test]
+    fn pasted_key_is_saved_when_another_page_is_clicked() {
+        let mut w = Window::open("schluessel-seite", CLOUD, Page::Recognition, 980.0);
+        let field = egui::pos2(850.0, w.at("API-Schlüssel").y);
+        w.click(field);
+        w.frame(vec![egui::Event::Paste("gsk_test123".into())]);
+        assert_eq!(w.app.ctx.secrets.get("groq").unwrap_or_default(), "");
+        let nav = w.at("Allgemein");
+        w.click(nav);
+        assert!(matches!(w.app.mode, Mode::Settings(Page::General)));
+        assert_eq!(w.app.ctx.secrets.get("groq").as_deref(), Some("gsk_test123"));
+        // Auch wenn das Tray-Menü die Seite wechselt
+        w.app.ctx.ui.speech_editor.key = "gsk_neu".into();
+        w.app.mode = Mode::Settings(Page::History);
+        w.frame(vec![]);
+        assert_eq!(w.app.ctx.secrets.get("groq").as_deref(), Some("gsk_neu"));
+    }
+
+    #[test]
+    fn cleared_model_gets_the_default_when_another_page_is_clicked() {
+        let mut w = Window::open("modell-seite", CLOUD, Page::Recognition, 980.0);
+        let field = w.at("whisper-large-v3-turbo");
+        w.click(field);
+        let key = |key, modifiers| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers };
+        let ctrl = egui::Modifiers { ctrl: true, command: true, ..Default::default() };
+        w.frame(vec![key(egui::Key::A, ctrl), key(egui::Key::Backspace, Default::default())]);
+        // Beim Tippen bleibt das Feld leer
+        assert!(!w.frame(vec![]).iter().any(|s| s.text == "whisper-large-v3-turbo"));
+        let nav = w.at("Allgemein");
+        w.click(nav);
+        w.app.ctx.store.flush();
+        let file = std::fs::read_to_string(&w.app.ctx.paths.settings).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        assert_eq!(file["cloudTranscription"]["model"], "whisper-large-v3-turbo");
+    }
+
+    #[test]
+    fn closing_during_a_download_asks_first() {
+        let mut w = Window::open("schliessen", r#"{ "engine": "whisperLocal" }"#, Page::Recognition, 980.0);
+        w.closing = true;
+        w.frame(vec![]);
+        assert!(w.commands.is_empty(), "ohne Download einfach zu");
+        w.download(crate::net::Job::Running(0.4));
+        // Auch beim zweiten ✕ bleibt das Fenster offen
+        for _ in 0..2 {
+            w.closing = true;
+            w.frame(vec![]);
+            assert!(w.commands.contains(&egui::ViewportCommand::CancelClose), "{:?}", w.commands);
+        }
+        let stay = w.at("Weiter laden");
+        w.click(stay);
+        assert!(!w.frame(vec![]).iter().any(|s| s.text == "Weiter laden"));
+        w.closing = true;
+        w.frame(vec![]);
+        let leave = w.at("Trotzdem schließen");
+        w.click(leave);
+        w.closing = true;
+        w.frame(vec![]);
+        assert!(!w.commands.contains(&egui::ViewportCommand::CancelClose));
+    }
+
+    #[test]
+    fn nothing_overlaps_or_leaves_the_window() {
+        let mic = "Mikrofonarray (Intel® Smart Sound Technologie für digitale Mikrofone)";
+        let settings = format!(r#"{{ "engine": "whisperLocal", "cleanup": "llm", "microphoneId": "x", "microphoneName": "{mic}", "dictionary": [{{ "id": "a", "term": "Beeni", "soundsLike": ["bini"] }}], "snippets": [{{ "id": "s", "trigger": "Adresse", "text": "Weg 1" }}] }}"#);
+        let mut flaws = Vec::new();
+        for width in [760.0, 980.0] {
+            for page in Page::GROUPS.iter().flat_map(|(_, pages)| pages.iter().copied()) {
+                let mut w = Window::open(&format!("layout-{width}-{page:?}"), &settings, page, width);
+                w.app.ctx.ui.confirm_clear = true;
+                w.app.ctx.history.items = vec![crate::history::Item {
+                    id: "1".into(),
+                    date: "2026-12-24T10:15:00+01:00".into(),
+                    text: "Hallo zusammen".into(),
+                    raw: String::new(),
+                    app: "Outlook".into(),
+                    seconds: 2.0,
+                    command: false,
+                }];
+                w.download(crate::net::Job::Failed("Server nicht erreichbar: io: Der angegebene Host ist unbekannt. (os error 11001)".into()));
+                flaws.extend(w.flaws().into_iter().map(|f| format!("{page:?} bei {width}: {f}")));
+                if page == Page::Recognition {
+                    w.at("Laden");
+                }
+            }
+        }
+        assert!(flaws.is_empty(), "{flaws:#?}");
     }
 
     #[test]

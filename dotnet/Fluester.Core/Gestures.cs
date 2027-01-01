@@ -27,6 +27,8 @@ public sealed class HotkeyGestures
     double pressTime;
     double lastTapTime = -10;
     bool otherKeyWhileHeld;
+    /// <summary>Die Diktat-Taste ist unten und wurde mit einer anderen kombiniert (Strg+C, Win+L) – kein Diktat gemeint.</summary>
+    public bool IsShortcut => State == GestureState.Holding && otherKeyWhileHeld;
     /// <summary>Das Loslassen des zweiten Tipps (Doppeltipp) beendet nicht gleich wieder.</summary>
     bool ignoreNextRelease;
 

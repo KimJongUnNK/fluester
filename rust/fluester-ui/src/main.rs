@@ -37,10 +37,14 @@ fn main() -> eframe::Result {
     } else {
         ("Flüster – Einstellungen", [980.0, 700.0], [760.0, 520.0])
     };
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size(min),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default().with_title(title).with_inner_size(size).with_min_inner_size(min);
+    // Auf dem Mac kommt das Symbol aus dem App-Paket
+    if !cfg!(target_os = "macos")
+        && let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png"))
+    {
+        viewport = viewport.with_icon(icon);
+    }
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
     let mode = if onboarding {
         Mode::Onboarding(onboarding::Onboarding::new(step.unwrap_or(onboarding::Step::Welcome)))
     } else {

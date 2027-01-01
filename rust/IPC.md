@@ -13,7 +13,7 @@ was nur die App kann (Mikrofone, Taste aufnehmen, Rechte, Updates, „Ausprobier
 | Windows | Named Pipe `\\.\pipe\fluester-ui-<USERNAME>` (nur aktueller Nutzer, `PipeOptions.CurrentUserOnly`) |
 
 Eine Verbindung = eine Anfrage. Client schreibt **eine Zeile JSON + `\n`**, Server antwortet **eine Zeile JSON + `\n`**
-und schließt. Zeitlimit Client: 5 s (Ausnahmen: `capture-key` 15 s, `try-cleanup` 60 s, `install-update` 120 s).
+und schließt. Zeitlimit Client: 5 s (Ausnahmen: `capture-key` 15 s, `try-cleanup` 60 s, `install-update` 60 min, `check-update` 15 s).
 Linux: Zeilen, die mit `{` beginnen, gehen an den JSON-Handler; alte Textbefehle (`toggle`, `status-json` …) bleiben.
 Der Server muss Anfragen bis 64 KB lesen (bis `\n`), nicht nur 256 Byte.
 
@@ -29,7 +29,7 @@ Felder camelCase. Unbekannte Felder ignorieren.
 | cmd | Argumente | Antwort (zusätzlich zu ok) |
 |-----|-----------|----------------------------|
 | `hello` | `{"client":"fluester-ui","version":"x.y.z"}` | `{"app":"x.y.z","os":"mac|windows|linux","protocol":1}` |
-| `status` | – | `{"state":"idle|recording|processing","hotkeyLabel":"Strg rechts","microphone":"Name (oder leer)","problems":["…"],"engine":"…"}` |
+| `status` | – | `{"state":"idle|recording|processing","hotkeyLabel":"Strg rechts","microphone":"Name (oder leer)","problems":["…"],"engine":"…"}` – optional `"page":"history"`: diese Seite zeigen (Tray-Menü bei offenem Fenster), steht nur in einer Antwort |
 | `reload-settings` | – | `{}` – App liest settings.json sofort neu (zusätzlich beobachtet sie die Datei selbst) |
 | `mics` | – | `{"mics":[{"id":"…","name":"…","isDefault":true,"bluetooth":false}]}` – `id` = genau der Wert, der in `microphoneUID` (mac) / `microphoneId` (C#) gespeichert wird; Systemstandard hat id `""` und wird nicht mitgeliefert |
 | `mic-test` | `{"id":"…","seconds":3}` | `{"peak":0.0-1.0,"rms":0.0-1.0}` – nimmt kurz auf und misst; blockiert höchstens seconds+2 s |
